@@ -1,0 +1,16 @@
+# conda env create -f envs/environment-stardist.yml
+name: stardist
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - tensorflow          # CPU sous Windows natif (pas de GPU pour TF >= 2.11)
+      - stardist
+      - csbdeep
+      - tifffile
+      - scikit-image
+      - matplotlib
+      - pandas
+      - jupyterlab

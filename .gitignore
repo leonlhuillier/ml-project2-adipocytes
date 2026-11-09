@@ -1,0 +1,34 @@
+# --- Données (jamais sur GitHub : volumineuses et propriété du labo) ---
+data/*
+!data/.gitkeep
+data 2/
+__MACOSX/
+*.tif
+*.tiff
+*.ndpi
+*.svs
+*.zip
+
+# --- Résultats et modèles entraînés (régénérables) ---
+results/*
+!results/.gitkeep
+models/
+*.h5
+*.keras
+*.pth
+*.npy
+sortie.png
+
+# --- Python / Jupyter ---
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+*.egg-info/
+
+# --- Systèmes et éditeurs ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

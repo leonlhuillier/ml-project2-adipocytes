@@ -1,0 +1,5 @@
+* text=auto
+*.tif binary
+*.tiff binary
+*.png binary
+*.h5 binary
