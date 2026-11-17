@@ -178,25 +178,36 @@ def list_unique_crops(data_dir: Path | None = None, verbose: bool = True) -> lis
 
 
 # --------------------------------------------------------------------------- split
-def split_by_slide(crops: list[Crop], val_frac: float = 0.15, test_frac: float = 0.20,
-                   seed: int = 42) -> dict[str, str]:
-    """Attribue chaque LAME (pas chaque crop) à 'train', 'val' ou 'test'.
 
-    Stratifié par source (`family`) : chaque partie reçoit au moins une lame ndpi quand
-    c'est possible, pour que les deux échelles soient représentées partout.
-    Tous les crops d'une même lame vont dans la même partie : aucune fuite entre parties.
-    """
-    rng = np.random.default_rng(seed)
-    assignment: dict[str, str] = {}
-    for family in sorted({c.family for c in crops}):
-        slides = sorted({c.slide for c in crops if c.family == family})
-        rng.shuffle(slides)
-        n = len(slides)
-        n_test = max(1, round(test_frac * n)) if n >= 3 else 0
-        n_val = max(1, round(val_frac * n)) if n >= 3 else 0
-        for i, s in enumerate(slides):
-            assignment[s] = "test" if i < n_test else "val" if i < n_test + n_val else "train"
+def split_by_slide(crops, seed=42):
+    """keep original test and randomly split train into 75% train and 25% val."""
+
+    rng = np.random.default_rng(seed)  # reproducible split
+
+    assignment = {}  # store image assignments
+    train_crops = []  # images available for train and val
+
+    for crop in crops:
+        folder = Path(crop.image_path).parent.parent.name  # train or test
+
+        if folder == "test":
+            assignment[crop.image_path] = "test"  # keep original test
+        elif folder == "train":
+            train_crops.append(crop)  # collect training images
+
+    train_crops.sort(key=lambda c: str(c.image_path))  # fixed order
+    rng.shuffle(train_crops)  # randomly mix all training images
+
+    n_val = round(len(train_crops) * 0.25)  # 25% validation
+
+    for i, crop in enumerate(train_crops):
+        if i < n_val:
+            assignment[crop.image_path] = "val"  # validation
+        else:
+            assignment[crop.image_path] = "train"  # training
+
     return assignment
+
 
 
 # --------------------------------------------------------------------------- échelle
@@ -236,7 +247,7 @@ def load_split(crops: list[Crop], assignment: dict[str, str], part: str,
     """
     X, Y, kept = [], [], []
     for c in crops:
-        if assignment[c.slide] != part:
+        if assignment[c.image_path] != part:
             continue
         if drop_missing_annotation and c.missing_annotation:
             continue
