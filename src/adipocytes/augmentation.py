@@ -163,7 +163,7 @@ def add_adipocyte_guided(host_image, host_mask, donor_image, donor_mask, nuclei_
             nuclei_fraction = np.mean(local_nuclei > 0)  # nuclei pixel fraction
 
             # Require several nuclei inside the future adipocyte
-            if number_of_nuclei < 8:  # require at least 3 nuclei
+            if number_of_nuclei < 6:  # require at least 3 nuclei
                 continue  # reject position
 
             if nuclei_fraction < 0.05:  # require at least 5% nuclear pixels
@@ -200,3 +200,35 @@ def add_adipocyte_guided(host_image, host_mask, donor_image, donor_mask, nuclei_
         return new_image, new_mask  # return augmented pair
 
     return None  # no valid placement found
+
+def add_adipocytes_until_full(host_image,host_mask,donor_image,donor_mask,nuclei_labels,rng):
+    """
+    Add adipocytes one by one until no valid placement is found.
+    """
+
+    new_image = host_image.copy()
+    new_mask = host_mask.copy()
+
+    n_added = 0
+
+    while True:
+
+        # Try adding one adipocyte
+        result = add_adipocyte_guided(new_image,new_mask,donor_image,donor_mask,nuclei_labels,rng)
+
+        # Stop when no valid position is found
+        if result is None:
+            print("No more valid positions available.")
+            break
+
+        # Update image and mask
+        new_image, new_mask = result
+        n_added += 1
+
+        print(f"Adipocyte {n_added} added.")
+    print(f"Total adipocytes added: {n_added}")
+
+    if n_added == 0:
+        return None
+
+    return new_image, new_mask

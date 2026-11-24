@@ -5,6 +5,7 @@ import csv  # save generation details
 
 import numpy as np  # work with arrays
 import tifffile  # read and save tif images
+import shutil
 
 ROOT = Path(__file__).resolve().parents[1]  # find project root
 sys.path.insert(0, str(ROOT / "src"))  # find adipocytes package
@@ -12,7 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))  # find adipocytes package
 from csbdeep.utils import normalize  # normalize images for stardist
 from stardist.models import StarDist2D  # load pretrained nuclei model
 from adipocytes.data import list_unique_crops, split_by_slide, load_split  # load training data
-from adipocytes.augmentation import count_adipocytes, erase_membrane, add_adipocyte_guided  # augment images
+from adipocytes.augmentation import count_adipocytes, erase_membrane, add_adipocyte_guided, add_adipocytes_until_full  # augment images
 
 
 SEED = 42  # make results reproducible
@@ -47,6 +48,7 @@ def main():  # run the generation process
 
     data_dir = Path(training_crops[0].image_path).parents[2]  # find dataset folder
     output_dir = data_dir / "augmented_train"  # create output location
+    shutil.rmtree(output_dir, ignore_errors=True)
     image_dir = output_dir / "images"  # augmented image folder
     mask_dir = output_dir / "masks"  # augmented mask folder
 
@@ -152,7 +154,7 @@ def main():  # run the generation process
 
                 nuclei_labels = nuclei_cache[host.image_path]  # reuse detected nuclei
 
-                result = add_adipocyte_guided(
+                result = add_adipocytes_until_full(
                     host_image, host_mask,  # image receiving the cell
                     donor_image, donor_mask,  # image providing the cell
                     nuclei_labels, rng  # nuclei and random generator
@@ -171,10 +173,10 @@ def main():  # run the generation process
             if augmentation_type == "membrane_erased":  # check membrane mask
                 assert np.array_equal(new_mask, host_mask)  # annotations unchanged
             else:  # check copy-paste mask
-                assert count_adipocytes(new_mask) == count_adipocytes(host_mask) + 1  # one new cell
+                assert count_adipocytes(new_mask) > count_adipocytes(host_mask)  # one new cell
 
             original_name = Path(host.image_path).stem  # get source filename
-            new_name = f"{host.folder}_{original_name}_{augmentation_type}_{len(records)+1:03d}.tif"  # explicit name
+            new_name = f"{host.folder}_{original_name}_{augmentation_type}_multiple_{len(records)+1:03d}.tif"  # explicit name
 
             image_path = image_dir / new_name  # new image path
             mask_path = mask_dir / new_name  # new mask path
