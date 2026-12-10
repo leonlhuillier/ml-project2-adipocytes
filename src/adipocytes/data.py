@@ -22,6 +22,7 @@ Ce qu'il faut savoir sur `ground_truth_round_2` (vérifié le 11 nov. 2026) :
 
 from __future__ import annotations
 
+import csv
 import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -257,4 +258,31 @@ def load_split(crops: list[Crop], assignment: dict[str, str], part: str,
         X.append(img)
         Y.append(mask)
         kept.append(c)
+    return X, Y, kept
+
+
+# --------------------------------------------------------------------------- augmentation
+def load_augmented(crops: list[Crop], part: str, rescale: bool = True,
+                   data_dir: Path | None = None):
+    """Charge (X, Y, crops) des images augmentées de `part` ('train' ou 'val'), créées par
+    scripts/generate_augmentations.py. Chaque image garde le type (et donc l'échelle) de
+    son crop d'origine, lu dans manifest.csv."""
+    data_dir = Path(data_dir or find_data_dir())
+    folder = data_dir / "augmented" / part
+    if not (folder / "manifest.csv").exists():
+        raise FileNotFoundError(f"{folder}/manifest.csv : lancer scripts/generate_augmentations.py")
+    hosts = {(c.folder, c.name): c for c in crops}
+    X, Y, kept = [], [], []
+    with open(folder / "manifest.csv", newline="") as f:
+        for row in csv.DictReader(f):
+            host = hosts[(row["host_folder"], row["host_name"])]
+            name = row["generated_image"]
+            img = load_image(folder / "images" / name)
+            mask = load_mask(folder / "masks" / name)
+            if rescale:
+                img, mask = rescale_pair(img, mask, host.scale)
+            X.append(img)
+            Y.append(mask)
+            kept.append(Crop(name=name, folder=f"augmented/{part}", image_path=folder / "images" / name,
+                             mask_path=folder / "masks" / name, slide=host.slide, family=host.family))
     return X, Y, kept

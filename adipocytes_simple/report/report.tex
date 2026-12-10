@@ -1,0 +1,347 @@
+\documentclass[10pt,conference,compsocconf]{IEEEtran}
+
+\usepackage{hyperref}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+
+\begin{document}
+\title{Instance Segmentation of Bone-Marrow Adipocytes\\ with StarDist and Classical Baselines}
+
+\author{
+  Leon Lhuillier, Alexandra Szybowski, [third author]\\
+  \textit{CS-433 Machine Learning, EPFL, Switzerland}
+}
+
+\maketitle
+
+\begin{abstract}
+We segment every adipocyte (fat cell) in H\&E bone-marrow crops from a partner laboratory, in
+order to measure their number, sizes and the fat fraction. We compare three baselines (a
+pre-trained nuclei model, a white-pixel threshold and a per-pixel logistic regression, the last
+two followed by a watershed) with StarDist, a U-Net CNN that predicts star-convex objects. We
+test task-specific augmentations (pasting adipocytes, erasing membranes, local max filtering),
+pre-training, and scale harmonisation. On 14 annotated test crops (592 adipocytes), the model
+selected on validation reaches an object F1 of 0.927 at IoU~0.5 (95\% bootstrap interval
+0.88--0.95), against 0.662 for the best baseline, with a count error of 2.8 vs.\ 28.6
+adipocytes per crop. The augmentations and the pre-training change F1 by less than 0.01, which
+is not significant on this test set. Pre-training halves the number of epochs needed, and
+harmonising the scale is essential for the large-cell slides.
+\end{abstract}
+
+\section{Introduction}
+Bone-marrow adiposity, the number and size of fat cells (adipocytes) in the marrow, is studied
+as a marker of ageing, osteoporosis and haematological disease. A partner laboratory measures
+it on H\&E-stained biopsies, where adipocytes appear as white, roughly round regions separated
+by thin pink membranes. Counting and outlining them by hand is slow. Simple white-pixel
+detection fails where membranes are faint, where cells touch, and where the white comes from
+the glass slide rather than from fat.
+
+We solve this as an \emph{instance segmentation} problem: each pixel receives the identifier of
+its adipocyte, or 0 for background, from which the count, the areas and the fat fraction follow.
+Our contributions are:
+(i) a cleaned dataset (duplicates removed, two image scales harmonised, unannotated crops
+identified);
+(ii) three baselines, one of which learns the fat colour with logistic regression;
+(iii) StarDist~\cite{stardist} models trained on the lab's masks, with three task-specific data
+augmentations;
+(iv) ablations quantifying the effect of augmentation, pre-training and scale harmonisation,
+and an estimate of how optimistic a per-crop split is; and
+(v) a simple count correction (``pavage'') for adipocytes merged by lost membranes.
+
+\section{Data}
+\label{sec:data}
+\textbf{Content.} The lab provided 292 RGB crops (mostly $512\times512$) with instance masks
+(\texttt{uint16}: 0 = background, $k$ = adipocyte $k$). Most crops are stored twice, under a UUID
+name and a readable name. We remove exact duplicates by comparing an MD5 hash of the pixels.
+Two slide names are merged when they share a crop. This leaves \textbf{145 unique crops from
+36 slides}.
+
+\textbf{Two scales.} The median adipocyte diameter is 25\,px on the 32 numbered or UUID slides
+(108 crops) and 85\,px on the 4 \texttt{.ndpi} slides (37 crops, some larger than
+$2000\times2000$). A CNN has a fixed receptive field, so we shrink ndpi crops by 0.25 (smooth
+interpolation for the image, nearest neighbour for the mask). Predictions are resized back to
+the original size before evaluation.
+
+\textbf{Annotation quality.} 19 masks are empty. We inspected all of them: 17 are true
+negatives (bone, glass, blood-forming tissue), but 2 crops of slide H1812563 are full of
+adipocytes (missing annotation). These 2 are removed from training and validation, and test
+scores are reported without them. The large ndpi crops are only partly annotated, so some real
+adipocytes count as background. This label noise limits precision for every method.
+
+\textbf{Split.} The test set is the lab's test folder: 15 crops, 14 once the unannotated one is
+removed, containing 592 adipocytes (6 ndpi and 8 numbered crops). The other 130 crops are
+shuffled (seed 42) and split 75/25 into 98 training and 32 validation crops (31 annotated). All
+choices (thresholds, epochs, parameters) are made on validation, and the test set is used once.
+Because the split is done \emph{per crop}, 27 of the 36 slides appear in more than one part.
+Crops of the same slide share the patient, the staining and the scanner, so they are not
+independent samples. Section~\ref{sec:slide} measures the resulting optimism.
+
+\section{Methods}
+
+\subsection{Baselines}
+\textbf{B0, pre-trained StarDist.} The public \texttt{2D\_versatile\_he} model~\cite{stardist},
+trained on H\&E \emph{nuclei}, applied as is (pure transfer, no training).
+
+\textbf{B1, threshold + watershed}, in the spirit of Adiposoft~\cite{adiposoft}. A pixel is fat
+if its mean RGB value is $>215$. We then apply a morphological opening (disk of radius 1),
+remove components smaller than $a_{\min}=\pi\cdot5^2$\,px, compute the Euclidean distance
+transform $D$, and use local maxima of $D$ at least 13\,px apart as seeds for a watershed on
+$-D$. White regions touching the border and larger than $40a_{\min}$ are treated as glass and
+removed. The values 215 and 13 were chosen on validation (validation F1 0.713).
+
+\textbf{B2, logistic regression + watershed.} B1 depends on a hand-picked threshold. Instead we
+learn $p(\text{fat}\mid\mathbf x)$ per pixel with logistic regression on 9 features: the RGB
+values and the RGB values after Gaussian blurring with $\sigma\in\{2,4\}$ (colour of the
+neighbourhood). We sample 2000 random pixels from each training crop (196\,000 in total),
+standardise the features, and fit an $L_2$-regularised model (scikit-learn~\cite{sklearn},
+$C=1$, L-BFGS, maximum 1000 iterations). The probability threshold is chosen on validation from
+$\{0.1,0.15,0.2,0.25,0.3,0.5\}$; the best is 0.15 (validation F1 0.670, against 0.075 at 0.5).
+The binary mask is then post-processed as in B1.
+
+\subsection{StarDist}
+StarDist~\cite{stardist} is a U-Net~\cite{unet}: a CNN with an encoder, a decoder and skip
+connections. For every pixel it predicts the probability $p$ of being inside an object and the
+distances to the object border along 32 equally spaced rays. Polygons with high $p$ are kept and
+non-maximum suppression (NMS) removes overlapping ones. We use the architecture of
+\texttt{2D\_versatile\_he}: depth 3, 32 base filters, $3\times3$ kernels, output grid 2
+($\approx$1.4M parameters). The loss is binary cross-entropy on $p$ plus $0.1\times$ the mean
+absolute error on the distances. Inputs are normalised to the 1st--99.8th percentiles over the
+three channels. Training uses Adam~\cite{adam}, batch size 8, random $128\times128$ patches and
+100 steps per epoch. The learning rate is halved after 10 epochs without improvement in
+validation loss. We keep the weights of the epoch with the lowest validation loss (early
+stopping). The probability and NMS thresholds are then optimised on validation, where StarDist
+maximises F1 at IoU 0.5.
+\textbf{Initialisation:} \emph{fine-tuned} from the nuclei weights (learning rate $10^{-4}$,
+60 epochs) or trained \emph{from scratch} with random weights ($3\cdot10^{-4}$, 100 epochs,
+since it converges more slowly).
+
+\subsection{Data augmentation}
+Augmentation creates label-preserving training examples and acts as a regulariser. All
+transformations are applied on the fly to each training patch (Fig.~\ref{fig:aug}).
+\textbf{Basic:} a random $90^\circ$ rotation, a horizontal flip with probability 0.5, and an
+intensity change $x\mapsto ax+b$ with $a\sim\mathcal U(0.8,1.2)$, $b\sim\mathcal U(-0.1,0.1)$,
+followed by a per-channel factor $\mathcal U(0.95,1.05)$ to mimic staining variation.
+\textbf{Full} adds three transformations targeting the failure modes of the task:
+\begin{itemize}
+\item \emph{add adipocyte} ($p=0.3$): an adipocyte with its 2\,px membrane is cut from another
+training crop (1301 donors, area 100--3000\,px; copy-paste~\cite{copypaste}) and pasted at a random position. The position
+must not overlap any annotated object, and at most 30\% of the pasted area may be white, so that
+cells are never pasted over unannotated fat. The mask gets one new object.
+\item \emph{erase membrane} ($p=0.3$): for two adipocytes less than 2\,px apart, the pixels
+between them are painted with the median fat colour and blurred (Gaussian, $\sigma=1$). The
+mask is unchanged, which teaches the model to separate cells whose membrane is faint.
+\item \emph{max filter} ($p=0.2$): in a random $48\times48$ window, a $3\times3$ maximum filter
+is applied to the adipocytes and the 2\,px around them. Bright fat spreads over thin membranes,
+as in a saturated scan. The mask is unchanged.
+\end{itemize}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_aug.pdf}
+\caption{Training augmentations on normalised patches. Left: basic augmentation and copy-paste
+(the pasted adipocyte is outlined in red). Right: on a dense crop, erasing one membrane and the
+local max filter, which fades membranes. The masks of the last two are unchanged.}
+\label{fig:aug}
+\end{figure*}
+
+\subsection{Evaluation}
+True and predicted objects are paired one-to-one with the Hungarian algorithm~\cite{hungarian}
+on their IoU; a pair is a true positive (TP) if $\mathrm{IoU}\ge\tau$. Summing TP, FP and FN over
+all test crops gives the pooled precision, recall and $F1=2TP/(2TP+FP+FN)$. F1 at $\tau=0.5$ is
+the main metric, and $\tau=0.9$ measures contour accuracy. For the biological quantities we
+report the pixel IoU of the fat masks, the mean absolute error (MAE) of the adipocyte count per
+crop, and the MAE of the fat fraction (fat pixels / all pixels).
+
+\subsection{Pavage (count correction)}
+When membranes are lost, several adipocytes merge into one object and the count is too low.
+Let $A_\text{ref}$ be the median area of the objects of the crop, ignoring those touching the
+border and the largest 10\%. An object with $2A_\text{ref}<A\le10A_\text{ref}$ and
+solidity $<0.9$ (area divided by convex-hull area, i.e.\ an irregular shape) counts as
+$\mathrm{round}(A/A_\text{ref})$ adipocytes. Objects larger than $10A_\text{ref}$ count as one,
+because they are mostly glass. To tune this rule without new labels, we simulate lost membranes
+by merging 30\% of the true objects with their direct neighbours, so the true count is known.
+The parameters were chosen on validation from $\{1.5,2,3\}\times\{0.8,0.9,1.01\}$.
+
+\section{Results}
+
+\begin{table*}[t]
+\centering
+\caption{Validation F1 (31 crops) and test results (14 crops, 592 adipocytes). F1, precision (P)
+and recall (R) at IoU $\tau=0.5$; F1$_{.9}$ at $\tau=0.9$; IoU$_\text{px}$ = pixel IoU of the fat
+masks; ``count'' and ``fat'' = mean absolute errors per crop of the number of adipocytes and of
+the fat fraction; last two columns: test F1 per image source. Best test value per column in
+bold. S2 is the model selected on validation.}
+\label{tab:results}
+\begin{tabular}{lcccccccccc}
+\toprule
+Method & val F1 & test F1 & F1$_{.9}$ & P & R & IoU$_\text{px}$ & count & fat & F1 ndpi & F1 numbered\\
+\midrule
+B0 pre-trained StarDist (nuclei)  & .000 & .000 & .000 & .000 & .000 & .002 & 38.5 & .194 & .00 & .00\\
+B1 threshold + watershed          & .713 & .662 & .406 & .529 & .885 & .386 & 28.6 & .233 & .51 & .68\\
+B2 logistic regression + watershed& .670 & .621 & .218 & .491 & .846 & .381 & 31.1 & .213 & .59 & .62\\
+S1 fine-tuned, basic aug., 60 ep. & .918 & .924 & .681 & \textbf{.962} & .889 & .773 & 3.4 & .029 & .83 & \textbf{.93}\\
+S2 fine-tuned, full aug., 60 ep.  & \textbf{.922} & .927 & .675 & .947 & .907 & .721 & 2.8 & .024 & .87 & \textbf{.93}\\
+S3 scratch, basic aug., 100 ep.   & .916 & \textbf{.928} & \textbf{.682} & .939 & \textbf{.917} & \textbf{.842} & \textbf{2.1} & \textbf{.012} & \textbf{.92} & \textbf{.93}\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig_results.pdf}
+\caption{(a) Part of a test crop (numbered slide): ground truth (green), S2 prediction
+(magenta). (b) Test F1 as a function of the IoU matching threshold $\tau$.}
+\label{fig:results}
+\end{figure}
+
+\subsection{Learned models vs.\ baselines}
+Table~\ref{tab:results} gives all scores. Every trained StarDist model beats the best baseline
+B1 by about $+0.26$ F1 (0.924--0.928 vs.\ 0.662) and cuts the count error by a factor of 10 or
+more (2.1--3.4 vs.\ 28.6 adipocytes per crop). The gap grows with strict matching
+(Fig.~\ref{fig:results}b): at $\tau=0.9$, StarDist keeps F1 $\approx0.68$, while B1 drops to
+0.41 and B2 to 0.22, so the learned contours are also more accurate. B0 finds no adipocyte at
+all (F1 0). B2 is 0.041 below B1 overall but better on ndpi crops (0.59 vs.\ 0.51).
+\textbf{Model selection.} S2 has the best validation F1 (0.922) and is our final model. Its test
+F1 is 0.927, with a 95\% bootstrap interval over test crops (2000 resamples) of
+$[0.881, 0.945]$.
+
+\subsection{Ablations}
+We compare pairs of models on the same crops, with paired bootstrap intervals of the F1
+difference.
+\textbf{Augmentation (S2 vs.\ S1).} The full augmentation gives $+0.004$ validation F1 and
+$+0.003$ test F1, with interval $[-0.009, 0.016]$, so the change is not significant. It raises
+recall ($+0.018$) at the cost of precision ($-0.015$). The count error drops from 3.4 to 2.8,
+and ndpi F1 rises from 0.83 to 0.87. Pixel IoU decreases ($-0.052$). The best validation epoch
+of S2 is the last one (60): it was still improving, as expected from a stronger regulariser
+(its training loss, 0.266, stays above its validation loss, 0.234).
+\textbf{Pre-training (S3 vs.\ S1).} Training from scratch reaches the same F1 ($+0.005$,
+interval $[-0.010, 0.033]$) but needs 99 epochs instead of 43. At epoch 60 its validation loss is
+0.285, against 0.239 for S1 (Fig.~\ref{fig:curves}). The nuclei weights speed up
+optimisation; they do not change the final accuracy.
+\textbf{Scale harmonisation.} In an earlier experiment with the same pipeline (split by slide,
+Section~\ref{sec:slide}), training without shrinking the ndpi crops lowered the ndpi F1 from
+0.75 to 0.63 and the overall F1 from 0.917 to 0.895.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig_curves.pdf}
+\caption{Validation loss per epoch. Fine-tuning (S1, S2) converges in about 40 epochs, training
+from scratch (S3) in about 100. S2 was still improving at epoch 60.}
+\label{fig:curves}
+\end{figure}
+
+\subsection{Per-crop vs.\ per-slide split}
+\label{sec:slide}
+In an earlier experiment we used the same pipeline with a split \emph{by slide}: 23 training,
+6 validation and 7 test slides (27 test crops), so test slides were never seen in training.
+There, a fine-tuned model (150 epochs) reached F1 0.917, from scratch 0.921, B1 0.674 and B0
+0.000. These values are close to those of our per-crop split (0.924--0.928, B1 0.662). The two
+test sets differ, so this is only indicative, but it suggests that the optimism of the
+per-crop split is about 0.01 F1 for this task. The ranking of the methods is the same in both
+experiments.
+
+\subsection{Biological quantities and pavage}
+S2 predicts 567 adipocytes for 592 true ones ($-4.2\%$), with a fat-fraction error of 0.024 per
+crop (B1: 0.233). On crops with simulated lost membranes, pavage lowers the relative count error
+from 24.0\% to 8.3\% on validation and from 15.1\% to 10.9\% on test. On the real predictions of
+S1, S2 and S3 it changes no count: no predicted object is both large and irregular, because the
+networks already split touching cells.
+
+
+\section{Discussion}
+\label{sec:discussion}
+
+\textbf{Do the results make sense?} B0 scores 0 because the nuclei model detects small dark
+objects and never the large white fat cells: transfer needs training on the target objects.
+B1 has high recall (0.885) and low precision (0.529): it also segments white areas that are not
+annotated adipocytes (glass, vessels, partly annotated regions), which also explains its high
+fat-fraction error. B2 only sees local colour, where fat and glass look alike and many white
+pixels are labelled background. Fat is the minority class, so the predicted probabilities stay
+low (optimal threshold 0.15), and a linear model of colour cannot exceed the hand-tuned
+threshold. A CNN uses context: membranes, round shape, surrounding tissue. This explains the
+gain of $+0.26$ F1.
+
+The three StarDist variants are within 0.005 F1 of each other. With $\sim$100 training crops of
+fairly homogeneous tissue, the basic augmentation already regularises enough, and the extra
+augmentations act mainly where errors remain. They improve the ndpi crops and the count. The
+lower pixel IoU of S2 is consistent with the max filter and the pasted membranes slightly
+changing where the model places borders. Since S2 was still improving at epoch 60, a longer
+training may increase its gain. That pre-training only speeds up training is also expected:
+nuclei and adipocytes have different sizes and appearances, so the useful part of the nuclei
+weights is generic (edges, colours), which the network relearns from scratch in about twice as
+many epochs. Harmonising the scale matters because the receptive field of the U-Net is fixed:
+ndpi adipocytes four times larger do not fit in it.
+
+\textbf{Limitations.} (i) The test set is small (14 crops from 12 slides), so differences
+below $\approx$0.02 F1 cannot be resolved (bootstrap intervals have a width of $\approx$0.06).
+(ii) The split is per crop, so all 12 test slides also appear in training; the earlier
+slide-level experiment suggests an optimism of about 0.01 F1. A cross-validation by slide
+would give a reliable estimate but needs about 5 h of CPU training. (iii) Each configuration
+was trained once, with one seed and a CPU budget of 60--100 epochs. (iv) Precision is bounded
+by incomplete annotations, so some false positives are probably real, unannotated adipocytes.
+
+
+\section{Ethical considerations}
+The images come from patient biopsies. They are kept off public repositories and handled only by
+the team and the lab. Two risks matter for a clinical use. First, \emph{distribution shift}: our
+data come from one lab and two image sources. A model that looks accurate here may fail on another
+staining protocol or scanner, and the per-crop split hides this risk (Section~\ref{sec:slide}).
+Performance should therefore be reported per source and re-validated on every new site.
+Second, \emph{automation bias}: a count that looks precise can be trusted blindly. The tool should
+show its segmentation so a pathologist can check it, and it should support, not replace,
+diagnosis.
+
+\section{Conclusion}
+A StarDist U-Net trained on the lab's masks segments bone-marrow adipocytes much better than a
+threshold, a logistic regression or a pre-trained nuclei model: test F1 0.927 vs.\ 0.662, count
+error 2.8 vs.\ 28.6 adipocytes per crop, fat-fraction error 0.024 vs.\ 0.233. Harmonising the
+cell scale is essential. Pre-training halves the training time, and our task-specific
+augmentations give small, non-significant gains (mostly on recall, the count and ndpi slides).
+The next steps are a cross-validation by slide, longer training of the augmented model, and
+completing the partial annotations, which currently limit the measured precision. Code:
+\texttt{adipocytes\_simple/} (\texttt{baseline.py}, \texttt{train.py}, \texttt{results.py}).
+
+\clearpage
+\bibliographystyle{IEEEtran}
+\begin{thebibliography}{9}
+\bibitem{stardist} U.~Schmidt, M.~Weigert, C.~Broaddus, and G.~Myers, ``Cell detection with
+star-convex polygons,'' in \emph{MICCAI}, 2018, pp.~265--273.
+\bibitem{unet} O.~Ronneberger, P.~Fischer, and T.~Brox, ``U-Net: Convolutional networks for
+biomedical image segmentation,'' in \emph{MICCAI}, 2015, pp.~234--241.
+\bibitem{adiposoft} M.~Galarraga \emph{et al.}, ``Adiposoft: automated software for the analysis
+of white adipose tissue cellularity in histological sections,'' \emph{J. Lipid Res.}, vol.~53,
+no.~12, pp.~2791--2796, 2012.
+\bibitem{adam} D.~P.~Kingma and J.~Ba, ``Adam: A method for stochastic optimization,'' in
+\emph{ICLR}, 2015.
+\bibitem{hungarian} H.~W.~Kuhn, ``The Hungarian method for the assignment problem,''
+\emph{Naval Res. Logist. Q.}, vol.~2, pp.~83--97, 1955.
+\bibitem{sklearn} F.~Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,''
+\emph{JMLR}, vol.~12, pp.~2825--2830, 2011.
+\bibitem{copypaste} G.~Ghiasi \emph{et al.}, ``Simple copy-paste is a strong data augmentation
+method for instance segmentation,'' in \emph{CVPR}, 2021, pp.~2918--2928.
+\end{thebibliography}
+
+\section*{Appendix}
+\subsection*{A. Reproducibility}
+All runs use seed 42 for the split and the augmentations (TensorFlow is not seeded) and run on
+2 CPU cores. Training times: S1 28.3\,min, S2 26.4\,min, S3 42.4\,min. Commands, from
+\texttt{adipocytes\_simple/}:
+\texttt{python baseline.py};
+\texttt{python train.py --init he --aug basic --epochs 60};
+\texttt{python train.py --init he --aug full --epochs 60};
+\texttt{python train.py --init scratch --aug basic --epochs 100};
+\texttt{python results.py}.
+The network has 1\,425\,761 parameters. The thresholds selected on validation
+(probability / NMS) are 0.68\,/\,0.3 for S1, 0.58\,/\,0.3 for S2 and 0.48\,/\,0.3 for S3.
+Logistic regression (B2), validation F1 for each probability threshold: 0.1: 0.631,
+\textbf{0.15: 0.670}, 0.2: 0.665, 0.25: 0.537, 0.3: 0.324, 0.5: 0.075.
+The pavage grid search on validation selected cluster factor 2.0 and solidity 0.9
+(count error 8.3\%).
+
+
+
+
+
+
+\end{document}

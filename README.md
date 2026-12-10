@@ -100,6 +100,89 @@ python scripts/evaluate_stardist.py stardist_he_e150                     # (ré)
 
 Sur Google Colab avec un GPU, c'est 10 à 30 fois plus rapide (instructions dans le notebook 03).
 
+## Comparaison StarDist / Cellpose 2, avec et sans augmentation (27 nov. 2026)
+
+Split d'Alexandra : test = les 15 crops d'origine du dossier test du labo (jamais augmentés) ;
+train / val = les autres crops (98 / 31 annotés). Toutes les images sont à l'échelle harmonisée
+(ndpi x0.25, adipocytes ~24 px ; Cellpose reçoit `diameter=24`).
+
+```bash
+conda activate stardist
+python scripts/generate_augmentations.py   # x5 : 490 images train + 155 val, ~20 min (graine 42)
+python scripts/baseline_classical.py
+python scripts/train_stardist.py --init he --epochs 60 --onthefly none --name sd_he_noaug
+python scripts/train_stardist.py --init he --epochs 60 --onthefly none --augmented --name sd_he_aug
+python scripts/eval_per_source.py --tool stardist sd_he_noaug sd_he_aug
+
+conda env create -f envs/environment-cellpose2.yml   # une fois
+conda activate cellpose2
+python scripts/cellpose2.py --mode zeroshot
+python scripts/cellpose2.py --mode finetune --name cp2_noaug
+python scripts/cellpose2.py --mode finetune --augmented --lowmem --name cp2_aug
+python scripts/eval_per_source.py --tool cellpose cyto2 cp2_noaug cp2_aug
+
+conda activate stardist
+python scripts/plot_comparison.py          # -> reports/figures/comparison_*.png
+```
+
+* **Augmentation** (`augment_chain`) : chaque image = 1 à 3 transformations tirées au hasard parmi
+  ajout d'adipocytes (copier-coller guidé par les noyaux, jusqu'à 10), effacement de membranes,
+  changement de couleur, flou, rotation/symétrie. Images de train faites uniquement à partir du
+  train, images de val uniquement à partir de la val. Tailles du copier-coller adaptées au type
+  d'image (`size_scale`), noyaux détectés sur l'image agrandie x4 pour les lames numérotées.
+* **Même budget** pour « avec » et « sans » : StarDist 60 epochs x 100 itérations ; Cellpose 2
+  5 220 images vues (60 epochs sur 87 images, ou 10 epochs sur 522).
+* **« Sans augmentation »** = aucune, même pas les rotations à la volée (`--onthefly none`).
+  Cellpose 2 applique toujours ses propres rotations / redimensionnements aléatoires.
+
+| Test (14 crops annotés, 592 adipocytes) | F1@0.5 [IC 95 %] | IoU pixel | IoU des paires | erreur de comptage |
+| --- | --- | --- | --- | --- |
+| Seuillage + watershed | 0.662 [0.44, 0.77] | 0.386 | 0.879 | 28.6 |
+| Cellpose 2 cyto2 sans entraînement | 0.847 [0.76, 0.88] | 0.510 | 0.871 | 5.9 |
+| StarDist fine-tuné, sans augmentation | 0.916 [0.87, 0.94] | 0.729 | 0.913 | 3.1 |
+| StarDist fine-tuné, avec augmentation | 0.911 [0.86, 0.93] | 0.743 | 0.904 | 3.8 |
+| Cellpose 2 fine-tuné, sans augmentation | 0.912 [0.84, 0.94] | **0.793** | 0.919 | 3.3 |
+| Cellpose 2 fine-tuné, avec augmentation | **0.919** [0.85, 0.95] | 0.740 | 0.919 | **2.6** |
+
+Aucune différence entre les 4 modèles fine-tunés n'est significative (les intervalles bootstrap
+appariés des différences contiennent 0). L'augmentation aide sur les lames numérotées et
+pénalise les lames ndpi (StarDist F1 ndpi 0.89 -> 0.82). Détails et figures :
+`reports/figures/comparison_*.png`.
+
+### Test de robustesse (28 nov.) : les modèles généralisent-ils à des images perturbées ?
+
+`scripts/robustness_test.py` crée, uniquement pour ce test, des copies perturbées des 14 crops de
+test (graine 7, donneurs du copier-coller pris parmi les autres crops de test) et y évalue tous
+les modèles : la même chaîne qu'à l'entraînement (x5), chaque transformation seule (x2) et 4
+perturbations jamais vues à l'entraînement (x2). Intervalles à 95 % par bootstrap sur les crops
+d'origine. Figure : `reports/figures/robustness.png`.
+
+| F1@0.5 sur le test perturbé | StarDist sans / avec aug. | Cellpose 2 sans / avec aug. |
+| --- | --- | --- |
+| crops d'origine | 0.916 / 0.911 | 0.912 / 0.919 |
+| même chaîne qu'à l'entraînement | 0.911 / 0.914 | 0.912 / 0.923 |
+| flou (comme à l'entraînement) | 0.914 / 0.901 | 0.854 / **0.911** |
+| flou fort (jamais vu) | 0.794 / **0.871** | 0.611 / **0.842** |
+| couleur très différente (jamais vue) | 0.811 / **0.886** | 0.907 / 0.907 |
+| compression JPEG (jamais vue) | 0.726 / **0.803** | **0.785** / 0.739 |
+| bruit gaussien (jamais vu) | 0.558 / 0.570 | 0.840 / 0.825 |
+
+L'augmentation ne change pas le score sur des images propres, mais rend les modèles plus
+robustes au flou et (pour StarDist) aux changements de coloration, y compris au-delà de
+l'intensité vue à l'entraînement. Elle n'aide pas contre le bruit (absent de l'augmentation) et
+pénalise Cellpose 2 sur le JPEG.
+
+```bash
+conda activate stardist
+python scripts/robustness_test.py generate
+python scripts/robustness_test.py evaluate --tool baseline
+python scripts/robustness_test.py evaluate --tool stardist sd_he_noaug sd_he_aug
+conda activate cellpose2
+python scripts/robustness_test.py evaluate --tool cellpose cyto2 cp2_noaug cp2_aug
+conda activate stardist
+python scripts/robustness_test.py plot
+```
+
 ## Test rapide de l'installation
 
 ```bash

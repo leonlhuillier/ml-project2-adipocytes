@@ -1,0 +1,15 @@
+# conda env create -f envs/environment-cellpose2.yml   then   conda activate cellpose2
+# Cellpose 2 (cyto2 model). Separate from `cellpose3` and `cellposesam`: the versions conflict.
+name: cellpose2
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      - "cellpose==2.3.2"   # last Cellpose 2 release (cyto2)
+      - tifffile
+      - scikit-image
+      - scipy
+      - pandas
+      - matplotlib

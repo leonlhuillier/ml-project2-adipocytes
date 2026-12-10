@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from stardist.models import StarDist2D  # noqa: E402
 
-from adipocytes.data import list_unique_crops, load_split, split_by_slide  # noqa: E402
+from adipocytes.data import list_unique_crops, load_augmented, load_split, split_by_slide  # noqa: E402
 from adipocytes.evaluate import evaluate_dataset, summary_line  # noqa: E402
 from train_stardist import predict_at_original_scale, prepare, uses_rescale  # noqa: E402
 
@@ -34,6 +34,8 @@ def main():
     ap.add_argument("name")
     ap.add_argument("--basedir", default=str(ROOT / "models"))
     ap.add_argument("--reoptimize", action="store_true")
+    ap.add_argument("--augmented", action="store_true",
+                    help="seuils choisis sur la validation + ses images augmentées (comme à l'entraînement)")
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
@@ -43,6 +45,9 @@ def main():
     if args.reoptimize or not (Path(model.logdir) / "thresholds.json").exists():
         X_val, Y_val, _ = load_split(crops, split, "val", rescale=uses_rescale(model),
                                      drop_missing_annotation=True)
+        if args.augmented:
+            Xv, Yv, _ = load_augmented(crops, "val", rescale=uses_rescale(model))
+            X_val, Y_val = X_val + Xv, Y_val + Yv
         X_val, Y_val = prepare(X_val, Y_val)
         model.optimize_thresholds(X_val, Y_val)
     _, _, c_tst = load_split(crops, split, "test")

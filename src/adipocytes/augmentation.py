@@ -63,8 +63,12 @@ def erase_membrane(image, mask, rng):  # weaken a cell membrane
     return None  # no valid membrane found
 
 
-def add_adipocyte_guided(host_image, host_mask, donor_image, donor_mask, nuclei_labels, rng):
-    """add a donor adipocyte near existing cells in a nucleus-rich region."""
+def add_adipocyte_guided(host_image, host_mask, donor_image, donor_mask, nuclei_labels, rng, size_scale=1.0):
+    """add a donor adipocyte near existing cells in a nucleus-rich region.
+
+    size_scale: 1.0 for ndpi crops (adipocytes ~85 px), 0.25 for numbered/UUID crops
+    (adipocytes ~25 px). All pixel sizes below were tuned on ndpi crops and are scaled by it.
+    """
 
     if nuclei_labels.shape != host_mask.shape:  # check dimensions
         raise ValueError("nuclei mask and host mask have different sizes")  # stop if incorrect
@@ -89,7 +93,7 @@ def add_adipocyte_guided(host_image, host_mask, donor_image, donor_mask, nuclei_
         cell_area = int(cell.sum())  # calculate its area, nb of pixels occupied by this adipocytes
 
         # Reject very small or very large adipocytes
-        if not 1000 <= cell_area <= 30000:
+        if not 1000 * size_scale**2 <= cell_area <= 30000 * size_scale**2:
             continue  # try another adipocyte
 
         rows, cols = np.where(cell)  # find cell pixel positions
@@ -104,7 +108,7 @@ def add_adipocyte_guided(host_image, host_mask, donor_image, donor_mask, nuclei_
         fill_ratio = cell_area / (cell_height * cell_width)
 
         # Reject thin, elongated or fragmented cells
-        if min(cell_height, cell_width) < 25:
+        if min(cell_height, cell_width) < 25 * size_scale:
             continue  # cell is too thin
 
         if shape_ratio < 0.55:
@@ -150,7 +154,7 @@ def add_adipocyte_guided(host_image, host_mask, donor_image, donor_mask, nuclei_
 
             distance = distances[region][cell_mask].min()  # distance to nearby adipocytes
 
-            if not 2 <= distance <= 20:  # require nearby adipocytes
+            if not max(1, 2 * size_scale) <= distance <= 20 * size_scale:  # require nearby adipocytes
                 continue  # reject distant position
             
             #Get nuclei directly under the future adipocyte
@@ -201,9 +205,9 @@ def add_adipocyte_guided(host_image, host_mask, donor_image, donor_mask, nuclei_
 
     return None  # no valid placement found
 
-def add_adipocytes_until_full(host_image,host_mask,donor_image,donor_mask,nuclei_labels,rng):
+def add_adipocytes_until_full(host_image,host_mask,donor_image,donor_mask,nuclei_labels,rng,size_scale=1.0,max_added=None,verbose=True):
     """
-    Add adipocytes one by one until no valid placement is found.
+    Add adipocytes one by one until no valid placement is found (or max_added are added).
     """
 
     new_image = host_image.copy()
@@ -214,21 +218,116 @@ def add_adipocytes_until_full(host_image,host_mask,donor_image,donor_mask,nuclei
     while True:
 
         # Try adding one adipocyte
-        result = add_adipocyte_guided(new_image,new_mask,donor_image,donor_mask,nuclei_labels,rng)
+        if max_added is not None and n_added >= max_added:
+            break
+        result = add_adipocyte_guided(new_image,new_mask,donor_image,donor_mask,nuclei_labels,rng,size_scale)
 
         # Stop when no valid position is found
         if result is None:
-            print("No more valid positions available.")
+            if verbose:
+                print("No more valid positions available.")
             break
 
         # Update image and mask
         new_image, new_mask = result
         n_added += 1
 
-        print(f"Adipocyte {n_added} added.")
-    print(f"Total adipocytes added: {n_added}")
+        if verbose:
+            print(f"Adipocyte {n_added} added.")
+    if verbose:
+        print(f"Total adipocytes added: {n_added}")
 
     if n_added == 0:
         return None
 
     return new_image, new_mask
+
+
+# --------------------------------------------------------------------------- extra augmentations
+# Simple transformations that can be chained with the two above (see augment_chain).
+# Each takes (image, mask, rng) and returns a new (image, mask); images are RGB uint8.
+
+def rotate_flip(image, mask, rng):
+    """Random rotation by 0/90/180/270 degrees and random mirror (adipocytes have no orientation)."""
+    k = int(rng.integers(4))
+    image, mask = np.rot90(image, k), np.rot90(mask, k)
+    if rng.random() < 0.5:
+        image, mask = image[:, ::-1], mask[:, ::-1]
+    return np.ascontiguousarray(image), np.ascontiguousarray(mask)
+
+
+def color_switch(image, mask, rng, strength=0.08):
+    """Change the stain colours (H&E staining varies between slides): contrast, then a gain
+    and an offset per colour channel. The mask does not change."""
+    x = image.astype(np.float32)
+    mean = x.mean(axis=(0, 1))
+    x = (x - mean) * rng.uniform(0.9, 1.1) + mean                    # contrast
+    x = x * rng.uniform(1 - strength, 1 + strength, size=3)          # gain per channel
+    x = x + rng.uniform(-10, 10, size=3)                              # offset per channel
+    return np.clip(x, 0, 255).round().astype(np.uint8), mask
+
+
+def blur_crop(image, mask, rng, sigma_range=(0.5, 1.5)):
+    """Gaussian blur of the whole crop (out-of-focus scan). The mask does not change."""
+    sigma = rng.uniform(*sigma_range)
+    x = gaussian_filter(image.astype(np.float32), sigma=(sigma, sigma, 0))
+    return np.clip(x, 0, 255).round().astype(np.uint8), mask
+
+
+def erase_membranes(image, mask, rng, n_max=3):
+    """Erase between 1 and n_max membranes (erase_membrane applied several times)."""
+    result = None
+    for _ in range(int(rng.integers(1, n_max + 1))):
+        out = erase_membrane(image, mask, rng)
+        if out is None:
+            break
+        image, mask = out
+        result = out
+    return result
+
+
+# fixed order: copy-paste needs the original orientation (nuclei were detected on it), and the
+# colour/blur changes are applied last so that pasted cells get the same colours as the host
+CHAIN_ORDER = ["add_adipocytes", "erase_membranes", "color_switch", "blur_crop", "rotate_flip"]
+
+
+def augment_chain(image, mask, rng, donor=None, nuclei_labels=None, size_scale=1.0,
+                  n_ops=(1, 3), max_added=10):
+    """Apply 1 to 3 different transformations, chosen at random, to one crop.
+
+    donor = (donor_image, donor_mask) from the SAME part (train or val) and the same image type,
+    nuclei_labels = nuclei detected on the host image (needed for add_adipocytes).
+    Returns (image, mask, list of applied operations). A transformation that is not possible
+    (no free place, no touching cells...) is skipped; if none worked, rotate_flip is applied.
+    """
+    possible = ["color_switch", "blur_crop", "rotate_flip"]
+    if count_adipocytes(mask) >= 2:
+        possible.append("erase_membranes")
+    if donor is not None and nuclei_labels is not None:
+        possible.append("add_adipocytes")
+    k = int(rng.integers(n_ops[0], n_ops[1] + 1))
+    chosen = set(rng.choice(possible, size=min(k, len(possible)), replace=False))
+    applied = []
+    for op in CHAIN_ORDER:
+        if op not in chosen:
+            continue
+        if op == "add_adipocytes":
+            out = add_adipocytes_until_full(image, mask, donor[0], donor[1], nuclei_labels, rng,
+                                            size_scale=size_scale, max_added=max_added, verbose=False)
+            if out is not None:
+                n = count_adipocytes(out[1]) - count_adipocytes(mask)
+                image, mask = out
+                applied.append(f"add_adipocytes({n})")
+        elif op == "erase_membranes":
+            out = erase_membranes(image, mask, rng)
+            if out is not None:
+                image, mask = out
+                applied.append(op)
+        else:
+            image, mask = {"color_switch": color_switch, "blur_crop": blur_crop,
+                           "rotate_flip": rotate_flip}[op](image, mask, rng)
+            applied.append(op)
+    if not applied:
+        image, mask = rotate_flip(image, mask, rng)
+        applied.append("rotate_flip")
+    return image, mask, applied
