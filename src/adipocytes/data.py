@@ -1,288 +1,180 @@
-"""Chargement des données du labo, suppression des doublons et split par lame.
+"""The lab's data: list the unique crops, split them, and load them at a common scale.
 
-Ce qu'il faut savoir sur `ground_truth_round_2` (vérifié le 11 nov. 2026) :
-
-* `train/images` + `train/masks` : 263 fichiers, mais seulement **130 crops différents**.
-  Presque chaque crop existe deux fois, sous un nom UUID (`010cdb72-..._r1.tif`) et sous
-  son nom d'origine (`350.tif_r1.tif`). Les deux masques contiennent les mêmes objets,
-  seuls les numéros d'objet changent.
-* `test/images` + `test/masks` : 29 fichiers, **15 crops différents**.
-* `test/labels` : ce ne sont PAS des vérités terrain, ce sont les **prédictions** du modèle
-  StarDist du labo (le nombre d'objets correspond à `n_pred` du CSV de `QC-Results`).
-* Les masques sont des **images d'instances** uint16 : 0 = fond, 1, 2, 3... = un adipocyte
-  chacun. Ils paraissent noirs dans une visionneuse classique car les valeurs (0 à ~300)
-  sont minuscules par rapport au maximum affichable d'un uint16 (65535).
-* Deux sources d'images à des échelles différentes :
-    - lames numérotées (`NNN.tif`) : adipocytes de ~24 px de diamètre ;
-    - lames `H18....ndpi` : adipocytes de ~93 px, environ 4x plus grands.
-  On ramène les lames ndpi à l'échelle des autres avec un facteur 0.25 (voir `SCALE`).
-* Toutes les lames du dossier test apparaissent aussi dans le dossier train (avec d'autres
-  crops) : il faut donc refaire un split **par lame** pour avoir un test honnête.
+What to know about data/ground_truth_round_2 (checked on 11 Nov 2026):
+* train/ (263 files) and test/ (29 files) contain only 130 + 15 different crops: most crops are
+  stored twice, under a UUID name and under their original name (same pixels).
+* Masks are uint16 instance images: 0 = background, k = adipocyte number k. They look black
+  in an image viewer because the values are tiny compared with 65535.
+* test/labels holds the predictions of the lab's own model, not ground truth.
+* Two image sources: numbered (or UUID) slides, where adipocytes are ~25 px wide, and .ndpi
+  slides, where they are ~85 px wide. ndpi crops are shrunk x0.25 so that every adipocyte
+  measures ~24 px (SCALE); predictions are resized back before scoring.
+* Two crops of slide H1812563 have an empty mask although they are full of adipocytes
+  (missing annotation): they are left out of training, validation and test.
 """
-
-from __future__ import annotations
 
 import csv
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import tifffile
+from skimage.transform import rescale, resize
 
-DATASET_NAME = "ground_truth_round_2"
-
-# Facteur de redimensionnement par source d'images, pour que tous les adipocytes aient
-# environ la même taille en pixels (~24 px de diamètre). Mesuré sur les masques :
-# diamètre médian 93 px (ndpi) contre 24 px (lames numérotées), soit un rapport ~4.
-SCALE = {"ndpi": 0.25, "numbered": 1.0, "uuid": 1.0}
-
-# Crops dont le masque est VIDE alors que l'image contient clairement de nombreux adipocytes
-# (vérifié visuellement le 11 nov. 2026 sur les 19 crops à masque vide) : il s'agit d'une
-# annotation manquante, pas d'une absence d'adipocytes. Les 17 autres crops vides sont de
-# vrais exemples négatifs (os, verre, tissu hématopoïétique) et sont gardés.
-# Format : (dossier d'origine, nom de fichier).
-MISSING_ANNOTATION = {
-    ("test", "H1812563-1A-HE - 2018-11-09 14.04.32.ndpi_r1.tif"),
-    ("train", "H1812563-1A-HE - 2018-11-09 14.04.32.ndpi_r5.tif"),
-}
+ROOT = Path(__file__).resolve().parents[2]
+PREDICTIONS = ROOT / "results" / "predictions"
+SCALE = {"ndpi": 0.25, "numbered": 1.0}
+MISSING_ANNOTATION = {("test", "H1812563-1A-HE - 2018-11-09 14.04.32.ndpi_r1.tif"),
+                      ("train", "H1812563-1A-HE - 2018-11-09 14.04.32.ndpi_r5.tif")}
 
 
 @dataclass
 class Crop:
-    """Un crop unique (les doublons sont regroupés dans `aliases`)."""
-
-    name: str                 # nom de fichier retenu
-    folder: str               # 'train' ou 'test' (dossier d'origine du labo)
+    name: str            # file name (a train and a test crop can have the same name)
+    folder: str          # 'train' or 'test' (the lab's folder), or the folder of a generated image
     image_path: Path
     mask_path: Path
-    slide: str                # identifiant de lame unifié (tous les alias réunis)
-    family: str               # 'ndpi', 'numbered' ou 'uuid'
-    aliases: list[str] = field(default_factory=list)  # autres noms du même crop
+    slide: str           # slide name (duplicate names of one slide are merged)
+    family: str          # 'ndpi' or 'numbered'
+    host: str            # original crop it comes from (itself for an original crop)
+    missing_annotation: bool = False
 
     @property
     def scale(self) -> float:
         return SCALE[self.family]
 
-    @property
-    def missing_annotation(self) -> bool:
-        """Vrai si le masque est vide alors que l'image contient des adipocytes."""
-        return (self.folder, self.name) in MISSING_ANNOTATION or any(
-            (self.folder, a) in MISSING_ANNOTATION for a in self.aliases)
 
-
-# --------------------------------------------------------------------------- chemins
-def find_data_dir(start: Path | None = None) -> Path:
-    """Trouve le dossier `ground_truth_round_2`, que les données soient dans `data/` ou
-    dans `data 2/` à la racine du dépôt."""
-    start = Path(start or Path.cwd()).resolve()
-    for root in [start, *start.parents]:
-        for sub in ("data", "data 2"):
-            cand = root / sub / DATASET_NAME
-            if cand.is_dir():
-                return cand
-    raise FileNotFoundError(
-        f"Dossier '{DATASET_NAME}' introuvable dans data/ ou 'data 2/' "
-        f"au-dessus de {start}. Placez les données du labo dans data/{DATASET_NAME}/."
-    )
+def data_dir() -> Path:
+    """data/ground_truth_round_2 (or 'data 2/ground_truth_round_2') in the repository."""
+    for folder in ("data", "data 2"):
+        if (ROOT / folder / "ground_truth_round_2").is_dir():
+            return ROOT / folder / "ground_truth_round_2"
+    raise FileNotFoundError("Put the lab's data in data/ground_truth_round_2/")
 
 
 def slide_of(filename: str) -> str:
-    """Nom de lame = tout ce qui précède le dernier `_rN` (ex. `608.tif_r2.tif` -> `608.tif`)."""
+    """'608.tif_r2.tif' -> '608.tif' (everything before the last '_rN')."""
     return filename.rsplit("_r", 1)[0]
 
 
-def _family(names: list[str]) -> str:
-    if any(".ndpi" in n for n in names):
-        return "ndpi"
-    if any(slide_of(n).split(".tif")[0].isdigit() for n in names):
-        return "numbered"
-    return "uuid"
+def list_unique_crops() -> list[Crop]:
+    """All crops of train/ and test/, each kept once (files with identical pixels are duplicates).
 
-
-# --------------------------------------------------------------------------- lecture
-def load_image(path: Path) -> np.ndarray:
-    """Image RGB uint8 (H, W, 3)."""
-    return tifffile.imread(path)
-
-
-def load_mask(path: Path) -> np.ndarray:
-    """Image d'instances (H, W) : 0 = fond, k > 0 = adipocyte numéro k."""
-    return tifffile.imread(path).astype(np.int32)
-
-
-def _pixel_hash(path: Path) -> str:
-    a = tifffile.imread(path)
-    return hashlib.md5(a.tobytes() + str(a.shape).encode()).hexdigest()
-
-
-# --------------------------------------------------------------------------- inventaire
-def list_unique_crops(data_dir: Path | None = None, verbose: bool = True) -> list[Crop]:
-    """Liste tous les crops (train + test), supprime les doublons et unifie les lames.
-
-    Deux fichiers sont des doublons si leurs pixels sont identiques. Deux noms de lame
-    sont la même lame s'ils partagent au moins un crop identique (ex. `350.tif` et
-    `010cdb72-...` désignent la même lame).
+    Duplicates also tell which slide names belong to the same slide (e.g. '350.tif' and a UUID):
+    names that share a crop are merged, and the readable (non-UUID) name is kept.
     """
-    data_dir = Path(data_dir or find_data_dir())
-    groups: dict[str, list[tuple[str, str]]] = {}   # hash -> [(folder, filename)]
+    root = data_dir()
+    duplicates = {}                                  # pixel hash -> [(folder, file name)]
     for folder in ("train", "test"):
-        img_dir = data_dir / folder / "images"
-        for p in sorted(img_dir.glob("*.tif")):
-            groups.setdefault(_pixel_hash(p), []).append((folder, p.name))
+        for path in sorted((root / folder / "images").glob("*.tif")):
+            pixels = tifffile.imread(path)
+            key = hashlib.md5(pixels.tobytes() + str(pixels.shape).encode()).hexdigest()
+            duplicates.setdefault(key, []).append((folder, path.name))
 
-    # union-find sur les noms de lame
-    parent: dict[str, str] = {}
+    # union-find: slide names that share a crop belong to the same slide
+    parent = {}
 
-    def find(x: str) -> str:
-        parent.setdefault(x, x)
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
+    def root_of(slide):
+        while parent.setdefault(slide, slide) != slide:
+            slide = parent[slide]
+        return slide
 
-    for members in groups.values():
-        slides = [slide_of(n) for _, n in members]
-        for s in slides[1:]:
-            parent[find(s)] = find(slides[0])
-        find(slides[0])
+    for files in duplicates.values():
+        first = root_of(slide_of(files[0][1]))
+        for _, name in files[1:]:
+            parent[root_of(slide_of(name))] = first
+    names_of = {}                                    # root -> all names of that slide
+    for slide in parent:
+        names_of.setdefault(root_of(slide), []).append(slide)
 
-    # noms de toutes les lames réunies sous un même identifiant
-    names_of_root: dict[str, set[str]] = {}
-    for s in list(parent):
-        names_of_root.setdefault(find(s), set()).add(s)
+    is_uuid = lambda s: len(s) == 36                 # noqa: E731
 
     crops = []
-    for members in groups.values():
-        # on garde de préférence le nom "lisible" (non UUID) s'il existe
-        members = sorted(members, key=lambda m: (len(slide_of(m[1])) == 36, m[1]))
-        folder, name = members[0]
-        root = find(slide_of(name))
-        slide_names = sorted(names_of_root[root], key=lambda s: (len(s) == 36, s))
-        crops.append(
-            Crop(
-                name=name,
-                folder=folder,
-                image_path=data_dir / folder / "images" / name,
-                mask_path=data_dir / folder / "masks" / name,
-                slide=slide_names[0],
-                family=_family(slide_names),
-                aliases=[n for _, n in members[1:]],
-            )
-        )
+    for files in duplicates.values():
+        folder, name = sorted(files, key=lambda f: (is_uuid(slide_of(f[1])), f[1]))[0]
+        names = sorted(names_of[root_of(slide_of(name))], key=lambda s: (is_uuid(s), s))
+        crops.append(Crop(name=name, folder=folder,
+                          image_path=root / folder / "images" / name,
+                          mask_path=root / folder / "masks" / name,
+                          slide=names[0],
+                          family="ndpi" if any(".ndpi" in s for s in names) else "numbered",
+                          host=name,
+                          missing_annotation=any(f in MISSING_ANNOTATION for f in files)))
     crops.sort(key=lambda c: (c.slide, c.folder, c.name))
-    if verbose:
-        n_files = sum(len(m) for m in groups.values())
-        print(f"{n_files} fichiers -> {len(crops)} crops uniques, "
-              f"{len({c.slide for c in crops})} lames")
     return crops
 
 
-# --------------------------------------------------------------------------- split
-
-def split_by_slide(crops, seed=42):
-    """keep original test and randomly split train into 75% train and 25% val."""
-
-    rng = np.random.default_rng(seed)  # reproducible split
-
-    assignment = {}  # store image assignments
-    train_crops = []  # images available for train and val
-
-    for crop in crops:
-        folder = Path(crop.image_path).parent.parent.name  # train or test
-
-        if folder == "test":
-            assignment[crop.image_path] = "test"  # keep original test
-        elif folder == "train":
-            train_crops.append(crop)  # collect training images
-
-    train_crops.sort(key=lambda c: str(c.image_path))  # fixed order
-    rng.shuffle(train_crops)  # randomly mix all training images
-
-    n_val = round(len(train_crops) * 0.25)  # 25% validation
-
-    for i, crop in enumerate(train_crops):
-        if i < n_val:
-            assignment[crop.image_path] = "val"  # validation
-        else:
-            assignment[crop.image_path] = "train"  # training
-
-    return assignment
+def split_crops(crops: list[Crop], seed: int = 42) -> dict[str, list[Crop]]:
+    """Test = the lab's test folder; the lab's train folder is split at random into
+    75% training and 25% validation crops. Crops with a missing annotation are left out."""
+    lab_train = sorted((c for c in crops if c.folder == "train"), key=lambda c: str(c.image_path))
+    np.random.default_rng(seed).shuffle(lab_train)
+    n_val = round(0.25 * len(lab_train))
+    part = {c.image_path: "val" for c in lab_train[:n_val]} | {c.image_path: "train" for c in lab_train[n_val:]}
+    return {p: [c for c in crops if part.get(c.image_path, "test") == p and not c.missing_annotation]
+            for p in ("train", "val", "test")}
 
 
-
-# --------------------------------------------------------------------------- échelle
-def rescale_pair(img: np.ndarray, mask: np.ndarray | None, factor: float):
-    """Redimensionne une image (interpolation lissée) et son masque (plus proche voisin,
-    pour ne pas inventer de nouveaux numéros d'objets)."""
-    if factor == 1.0:
-        return img, mask
-    from skimage.transform import rescale
-
-    img_s = rescale(img, factor, channel_axis=-1, anti_aliasing=True,
-                    preserve_range=True).round().astype(np.uint8)
-    mask_s = None
-    if mask is not None:
-        mask_s = rescale(mask, factor, order=0, anti_aliasing=False,
-                         preserve_range=True).astype(np.int32)
-    return img_s, mask_s
+def load(crop: Crop, harmonise: bool = True):
+    """(RGB uint8 image, int32 instance mask); harmonise=True shrinks ndpi crops x0.25."""
+    image, mask = tifffile.imread(crop.image_path), tifffile.imread(crop.mask_path).astype(np.int32)
+    if harmonise:
+        image, mask = harmonise_image(image, crop), harmonise_mask(mask, crop)
+    return image, mask
 
 
-def resize_labels(labels: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
-    """Remet une image d'instances à la taille `shape` (plus proche voisin)."""
+def harmonise_image(image: np.ndarray, crop: Crop) -> np.ndarray:
+    if crop.scale == 1.0:
+        return image
+    return rescale(image, crop.scale, channel_axis=-1, anti_aliasing=True, preserve_range=True).round().astype(np.uint8)
+
+
+def harmonise_mask(mask: np.ndarray, crop: Crop) -> np.ndarray:
+    """Nearest neighbour, so that no new object numbers appear."""
+    if crop.scale == 1.0:
+        return mask
+    return rescale(mask, crop.scale, order=0, anti_aliasing=False, preserve_range=True).astype(np.int32)
+
+
+def to_shape(labels: np.ndarray, shape) -> np.ndarray:
+    """Resize a predicted instance image back to the crop's original size (nearest neighbour)."""
     if labels.shape == tuple(shape):
         return labels
-    from skimage.transform import resize
-
-    return resize(labels, shape, order=0, anti_aliasing=False,
-                  preserve_range=True).astype(np.int32)
+    return resize(labels, shape, order=0, anti_aliasing=False, preserve_range=True).astype(np.int32)
 
 
-def load_split(crops: list[Crop], assignment: dict[str, str], part: str,
-               rescale: bool = True, drop_missing_annotation: bool = False):
-    """Charge (X, Y, crops) pour une partie du split, à l'échelle harmonisée.
-
-    drop_missing_annotation=True retire les crops non annotés (voir MISSING_ANNOTATION) :
-    à utiliser pour l'entraînement et la validation, pour ne pas apprendre au modèle que
-    des adipocytes sont du fond.
-    """
-    X, Y, kept = [], [], []
-    for c in crops:
-        if assignment[c.image_path] != part:
-            continue
-        if drop_missing_annotation and c.missing_annotation:
-            continue
-        img, mask = load_image(c.image_path), load_mask(c.mask_path)
-        if rescale:
-            img, mask = rescale_pair(img, mask, c.scale)
-        X.append(img)
-        Y.append(mask)
-        kept.append(c)
-    return X, Y, kept
-
-
-# --------------------------------------------------------------------------- augmentation
-def load_augmented(crops: list[Crop], part: str, rescale: bool = True,
-                   data_dir: Path | None = None):
-    """Charge (X, Y, crops) des images augmentées de `part` ('train' ou 'val'), créées par
-    scripts/generate_augmentations.py. Chaque image garde le type (et donc l'échelle) de
-    son crop d'origine, lu dans manifest.csv."""
-    data_dir = Path(data_dir or find_data_dir())
-    folder = data_dir / "augmented" / part
-    if not (folder / "manifest.csv").exists():
-        raise FileNotFoundError(f"{folder}/manifest.csv : lancer scripts/generate_augmentations.py")
+def load_generated(folder: Path, crops: list[Crop]) -> list[Crop]:
+    """Images generated from original crops (augmented training/validation images, perturbed test
+    copies), listed in folder/manifest.csv. Each keeps the image type, hence the scale, of its host."""
     hosts = {(c.folder, c.name): c for c in crops}
-    X, Y, kept = [], [], []
     with open(folder / "manifest.csv", newline="") as f:
-        for row in csv.DictReader(f):
-            host = hosts[(row["host_folder"], row["host_name"])]
-            name = row["generated_image"]
-            img = load_image(folder / "images" / name)
-            mask = load_mask(folder / "masks" / name)
-            if rescale:
-                img, mask = rescale_pair(img, mask, host.scale)
-            X.append(img)
-            Y.append(mask)
-            kept.append(Crop(name=name, folder=f"augmented/{part}", image_path=folder / "images" / name,
-                             mask_path=folder / "masks" / name, slide=host.slide, family=host.family))
-    return X, Y, kept
+        rows = list(csv.DictReader(f))
+    generated = []
+    for r in rows:
+        host = hosts[(r["host_folder"], r["host_name"])]
+        generated.append(Crop(name=r["generated_image"], folder=folder.name,
+                              image_path=folder / "images" / r["generated_image"],
+                              mask_path=folder / "masks" / r["generated_image"],
+                              slide=host.slide, family=host.family, host=host.name))
+    return generated
+
+
+def cell_diameter(masks: list[np.ndarray]) -> float:
+    """Median adipocyte diameter in pixels: per image, the median of sqrt(area) / (sqrt(pi) / 2)
+    (diameter of a disc of the same area), then the median over images (as cellpose.utils.diameters)."""
+    per_image = []
+    for m in masks:
+        if m.max() > 0:
+            areas = np.unique(m, return_counts=True)[1][1:]
+            per_image.append(np.median(areas ** 0.5) / (np.pi ** 0.5 / 2))
+    return float(np.median(per_image))
+
+
+def evaluation_sets(crops: list[Crop]) -> dict[str, list[Crop]]:
+    """{set name: crops}: the test crops, then each perturbed copy of them (robustness test,
+    made by scripts/augment.py --robustness)."""
+    sets = {"test": split_crops(crops)["test"]}
+    for folder in sorted((data_dir() / "augmented" / "robustness").glob("*")):
+        sets[f"robustness/{folder.name}"] = load_generated(folder, crops)
+    return sets

@@ -74,8 +74,7 @@ appear in more than one part.
 its mean RGB value is $>215$; after a morphological opening and removal of small components,
 local maxima of the distance transform at least 13\,px apart seed a watershed. Both values were
 chosen on validation. \textbf{Cellpose~2 without training}: the public \texttt{cyto2} model,
-given the adipocyte diameter (24\,px); inverting the grey levels was rejected on validation
-(F1 0.794 vs.\ 0.844).
+given the adipocyte diameter (24\,px).
 
 \subsection{Networks}
 Both are U-Net-like CNNs~\cite{unet} (encoder, decoder, skip connections) that predict
@@ -186,7 +185,7 @@ are poor (F1$_{.9}$ \CZFnine{}, pixel IoU \CZPx{}). Fine-tuning adds \dCNvsCZOri
 numbered crop 601 (174 adipocytes, central $200\times200$ window) and ndpi crop H1809984 r3 (18).
 Left: image and ground truth. Other panels: each prediction on the image in grey, coloured by
 its outcome at IoU 0.5. F1, FP and FN below each panel are for the whole crop. All 14 test crops
-are shown in the same way by \texttt{scripts/visualize\_predictions.py}.}
+are shown in the same way by \texttt{scripts/show\_predictions.py}.}
 \label{fig:qual}
 \end{figure*}
 
@@ -327,36 +326,32 @@ generated image chains one to three transformations (right).}
 \label{fig:aug}
 \end{figure*}
 \subsection*{A. Reproducibility}
-Code: team repository, \texttt{scripts/} and \texttt{src/adipocytes/}. The split and the
-augmentations use seed 42; StarDist runs in the conda environment \texttt{stardist}
-(TensorFlow), Cellpose in \texttt{envs/environment-cellpose2.yml} (Cellpose 2.3.2, PyTorch, two
-compatibility patches at the top of \texttt{scripts/cellpose2.py}). All runs use 2 CPU cores and
-7\,GB of RAM. Scripts in \texttt{scripts/}, run from the repository root with \texttt{python}:
+Code: team repository, \texttt{src/adipocytes/} (data, augmentation, methods, metrics) and
+\texttt{scripts/}, run from the repository root (commands in the README). StarDist runs in the
+conda environment \texttt{stardist} (TensorFlow), Cellpose in \texttt{cellpose2} (Cellpose 2.3.2,
+PyTorch); all runs use 2 CPU cores and 7\,GB of RAM. The split and the training augmentations
+use seed 42, the robustness test seed 7.
 \begin{itemize}
-\item \texttt{generate\_augmentations.py} (5 per crop), \texttt{baseline\_classical.py};
-\item \texttt{train\_stardist.py --init he --epochs 60 --onthefly none} for StarDist without
-augmentation, plus \texttt{--augmented} with it (\texttt{--name sd\_he\_noaug}, \texttt{sd\_he\_aug});
-\item \texttt{cellpose2.py --mode zeroshot}; \texttt{cellpose2.py --mode finetune} without
-augmentation, plus \texttt{--augmented --lowmem} with it (\texttt{--name cp2\_noaug},
-\texttt{cp2\_aug});
-\item \texttt{eval\_per\_source.py}, \texttt{robustness\_test.py generate} then \texttt{evaluate},
-\texttt{report\_numbers.py}, \texttt{report\_figures.py};
-\item \texttt{save\_predictions.py --tool classical|stardist|cellpose} \emph{models} writes the
-predicted masks of the test crops (\texttt{results/predictions/}), then
-\texttt{visualize\_predictions.py} draws one figure per test crop
-(\texttt{reports/figures/predictions/}) and Fig.~\ref{fig:qual}.
+\item \texttt{augment.py}, then \texttt{augment.py --robustness}: augmented and perturbed images;
+\item \texttt{train\_stardist.py --name sd\_he\_noaug}, then with \texttt{--augmented}
+(\texttt{sd\_he\_aug}), then \texttt{--last-epoch-of sd\_he\_aug} (\texttt{sd\_he\_aug\_last});
+\item \texttt{train\_cellpose.py --name cp2\_noaug}, then with \texttt{--augmented --lowmem}
+(\texttt{cp2\_aug});
+\item \texttt{predict.py} \emph{methods} saves the masks of the test crops and of their perturbed
+copies, \texttt{evaluate.py} scores them, \texttt{figures.py} makes every figure, number and
+table, \texttt{show\_predictions.py} one figure per test crop like Fig.~\ref{fig:qual}.
 \end{itemize}
 Selected StarDist thresholds (probability / NMS): \SNthr{} without and \SAthr{} with
 augmentation (chosen on the 186 validation images), \SLthr{} for the last-epoch weights (chosen
-on the 31 original validation crops: \texttt{evaluate\_stardist.py} without
-\texttt{--augmented}). The Cellpose run without augmentation was trained before a warm-up bug
+on the 31 original validation crops). The Cellpose run without augmentation was trained before a warm-up bug
 was fixed: its first epoch (of 60) used a learning rate of 0. With augmentation, the warm-up
 lasts one epoch (10/6 rounded down), and the training flows are stored in 16-bit floats to fit
 in 7\,GB of memory (error $\sim10^{-3}$). Training times: StarDist \SNTmin{} and \SATmin{} min,
 Cellpose~2 \CNTmin{} and \CATmin{} min (without / with augmentation).
 
 \subsection*{B. Earlier experiments}
-With a simplified StarDist pipeline on the same split and test crops (\texttt{adipocytes\_simple/}):
+With a simplified StarDist pipeline on the same split and test crops (folder
+\texttt{adipocytes\_simple/} of commit \texttt{d9526b4}):
 (i) the pre-trained nuclei model without training finds no adipocyte (F1 0.000); (ii) a per-pixel
 logistic regression (scikit-learn~\cite{sklearn}) on RGB and blurred RGB values, followed by the
 watershed, scores 0.621, below the threshold (0.662); (iii) StarDist fine-tuned with basic

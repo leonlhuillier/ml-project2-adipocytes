@@ -1,1 +1,1 @@
-"""Code partagé du projet : chargement des données, évaluation, visualisation, pavage."""
+"""Shared code of the project: data, augmentation, methods, metrics and drawing."""

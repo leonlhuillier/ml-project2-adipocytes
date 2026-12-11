@@ -1,122 +1,90 @@
-"""Métriques d'évaluation : niveau pixel, niveau objet (instance) et niveau biologique.
+"""Scores of a segmentation against the ground truth.
 
-Toutes les fonctions prennent des images d'instances (0 = fond, k > 0 = objet k),
-qu'elles viennent de la vérité terrain, de StarDist, de Cellpose ou d'une baseline.
+score_image() matches the objects of one image once and keeps what every metric needs;
+metric() pools these records over a set of images, and bootstrap() gives its 95% interval by
+resampling the original crops. Every number of the report comes from this same matching.
+Inputs are instance images (0 = background, k = object k) at the crop's original size.
 """
-
-from __future__ import annotations
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 
-# --------------------------------------------------------------------------- pixel
-def pixel_iou(gt: np.ndarray, pred: np.ndarray) -> float:
-    """IoU = |A ∩ B| / |A ∪ B| sur les pixels "adipocyte" (toutes instances confondues).
-    Renvoie nan si les deux images sont vides."""
-    a, b = gt > 0, pred > 0
-    union = np.logical_or(a, b).sum()
-    return float(np.logical_and(a, b).sum() / union) if union else float("nan")
+def object_ids(labels):
+    ids = np.unique(labels)
+    return ids[ids > 0]
 
 
-def dice(gt: np.ndarray, pred: np.ndarray) -> float:
-    """Dice = 2 |A ∩ B| / (|A| + |B|). Toujours >= IoU."""
-    a, b = gt > 0, pred > 0
-    s = a.sum() + b.sum()
-    return float(2 * np.logical_and(a, b).sum() / s) if s else float("nan")
-
-
-# --------------------------------------------------------------------------- objets
-def iou_matrix(gt: np.ndarray, pred: np.ndarray) -> np.ndarray:
-    """Matrice (n_gt, n_pred) des IoU entre chaque objet vrai et chaque objet prédit.
-
-    Astuce : on compte les pixels de chaque paire (objet vrai, objet prédit) en une seule
-    passe avec np.bincount, au lieu de comparer les objets deux à deux.
-    """
-    _, g = np.unique(gt, return_inverse=True)   # renumérote 0..n_gt
-    _, p = np.unique(pred, return_inverse=True)  # renumérote 0..n_pred
-    g, p = g.reshape(-1), p.reshape(-1)
-    ng, npred = g.max() + 1, p.max() + 1
-    overlap = np.bincount(g * npred + p, minlength=ng * npred).reshape(ng, npred)
-    area_g = overlap.sum(1, keepdims=True)
-    area_p = overlap.sum(0, keepdims=True)
-    union = area_g + area_p - overlap
+def iou_matrix(gt, pred):
+    """IoU of every (true object, predicted object) pair, rows and columns in the order of
+    object_ids(). The overlaps are counted in one pass with np.bincount."""
+    _, g = np.unique(gt, return_inverse=True)
+    _, p = np.unique(pred, return_inverse=True)
+    g, p = g.ravel(), p.ravel()
+    n_g, n_p = g.max() + 1, p.max() + 1
+    overlap = np.bincount(g * n_p + p, minlength=n_g * n_p).reshape(n_g, n_p)
+    union = overlap.sum(1, keepdims=True) + overlap.sum(0, keepdims=True) - overlap
     iou = overlap / np.maximum(union, 1)
-    has_bg_g, has_bg_p = (gt == 0).any(), (pred == 0).any()
-    return iou[int(has_bg_g):, int(has_bg_p):]   # on retire la ligne/colonne du fond
+    return iou[int((gt == 0).any()):, int((pred == 0).any()):]     # drop the background row / column
 
 
-def match(gt: np.ndarray, pred: np.ndarray, thresh: float = 0.5) -> dict:
-    """Appariement un-pour-un entre objets vrais et prédits (algorithme hongrois).
-
-    Une paire compte comme vrai positif (TP) si son IoU >= thresh.
-    FP = objet prédit sans partenaire, FN = objet vrai sans partenaire.
-    """
+def match(gt, pred):
+    """One-to-one pairing of true and predicted objects maximising the total IoU (Hungarian
+    algorithm). Returns the (true id, predicted id, IoU) of the pairs with IoU >= 0.5:
+    they are the true positives (TP); the other objects are false positives / negatives."""
     iou = iou_matrix(gt, pred)
-    n_true, n_pred = iou.shape
-    tp, matched = 0, []
-    if n_true and n_pred:
-        rows, cols = linear_sum_assignment(-iou)       # maximise la somme des IoU
-        ok = iou[rows, cols] >= thresh
-        tp = int(ok.sum())
-        matched = iou[rows, cols][ok].tolist()
-    fp, fn = n_pred - tp, n_true - tp
-    precision = tp / (tp + fp) if tp + fp else float("nan")
-    recall = tp / (tp + fn) if tp + fn else float("nan")
-    f1 = 2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else float("nan")
-    return dict(thresh=thresh, tp=tp, fp=fp, fn=fn, n_true=n_true, n_pred=n_pred,
-                precision=precision, recall=recall, f1=f1, matched_ious=matched,
-                mean_matched_iou=float(np.mean(matched)) if matched else float("nan"))
+    if not iou.size:
+        return []
+    rows, cols = linear_sum_assignment(-iou)
+    ids_g, ids_p = object_ids(gt), object_ids(pred)
+    return [(ids_g[r], ids_p[c], iou[r, c]) for r, c in zip(rows, cols) if iou[r, c] >= 0.5]
 
 
-def match_ids(gt: np.ndarray, pred: np.ndarray, thresh: float = 0.5):
-    """Same matching as match(), but returns the label numbers, to draw them:
-    (predicted labels that are TP, predicted labels that are FP, true labels that are FN)."""
-    iou = iou_matrix(gt, pred)
-    ids_g, ids_p = np.unique(gt), np.unique(pred)
-    ids_g = ids_g[1:] if (gt == 0).any() else ids_g      # same order as the rows of iou
-    ids_p = ids_p[1:] if (pred == 0).any() else ids_p    # same order as the columns
-    tp_p, tp_g = set(), set()
-    if iou.size:
-        rows, cols = linear_sum_assignment(-iou)
-        ok = iou[rows, cols] >= thresh
-        tp_g, tp_p = set(ids_g[rows[ok]].tolist()), set(ids_p[cols[ok]].tolist())
-    return tp_p, set(ids_p.tolist()) - tp_p, set(ids_g.tolist()) - tp_g
+def score_image(gt, pred, host, family):
+    """Everything the metrics need about one image. host = original crop (for the bootstrap)."""
+    union = np.logical_or(gt > 0, pred > 0).sum()
+    return {"host": host, "family": family,
+            "n_true": len(object_ids(gt)), "n_pred": len(object_ids(pred)),
+            "matched_ious": [float(iou) for *_, iou in match(gt, pred)],
+            "pixel_iou": float(np.logical_and(gt > 0, pred > 0).sum() / union) if union else float("nan"),
+            "fat_true": float((gt > 0).mean()), "fat_pred": float((pred > 0).mean())}
 
 
-def evaluate_dataset(gts: list[np.ndarray], preds: list[np.ndarray],
-                     threshs=(0.5, 0.6, 0.7, 0.8, 0.9)) -> dict:
-    """Agrège sur tout un jeu d'images.
-
-    * F1 "poolé" : on additionne TP, FP, FN de toutes les images puis on calcule F1
-      (chaque objet compte autant ; c'est ce que fait StarDist par défaut).
-    * F1 moyen par image : moyenne des F1 de chaque image (chaque image compte autant).
-    """
-    out = {}
-    for t in threshs:
-        ms = [match(g, p, t) for g, p in zip(gts, preds)]
-        tp, fp, fn = (sum(m[k] for m in ms) for k in ("tp", "fp", "fn"))
-        matched = [iou for m in ms for iou in m["matched_ious"]]
-        out[t] = dict(
-            tp=tp, fp=fp, fn=fn,
-            precision=tp / (tp + fp) if tp + fp else float("nan"),
-            recall=tp / (tp + fn) if tp + fn else float("nan"),
-            f1_pooled=2 * tp / (2 * tp + fp + fn) if (2 * tp + fp + fn) else float("nan"),
-            f1_mean_per_image=float(np.nanmean([m["f1"] for m in ms])),
-            # IoU moyenne des paires appariées (vrais positifs) : qualité des contours
-            mean_matched_iou=float(np.mean(matched)) if matched else float("nan"),
-        )
-    ious = [pixel_iou(g, p) for g, p in zip(gts, preds)]
-    out["pixel_iou_mean"] = float(np.nanmean(ious))
-    out["count_abs_error_mean"] = float(np.mean(
-        [abs(len(np.unique(p)) - len(np.unique(g))) for g, p in zip(gts, preds)]))
-    out["fat_fraction_abs_error_mean"] = float(np.mean(
-        [abs((p > 0).mean() - (g > 0).mean()) for g, p in zip(gts, preds)]))
-    return out
+def metric(records, name, tau=0.5):
+    """One score over a set of images. Object counts are pooled over the images (each adipocyte
+    counts the same); pixel IoU is averaged over images. A pair matched at IoU 0.5 is a TP at a
+    stricter tau if its IoU >= tau (a pair above 0.5 is unique, so the matching does not change)."""
+    tp = sum(sum(iou >= tau for iou in r["matched_ious"]) for r in records)
+    n_true, n_pred = sum(r["n_true"] for r in records), sum(r["n_pred"] for r in records)
+    if name == "f1":
+        return 2 * tp / (n_true + n_pred) if n_true + n_pred else float("nan")
+    if name == "precision":
+        return tp / n_pred
+    if name == "recall":
+        return tp / n_true
+    if name == "pixel_iou":
+        return float(np.nanmean([r["pixel_iou"] for r in records]))
+    if name == "matched_iou":
+        return float(np.mean([iou for r in records for iou in r["matched_ious"]]))
+    if name == "count_error":
+        return float(np.mean([abs(r["n_pred"] - r["n_true"]) for r in records]))
+    if name == "fat_error":
+        return float(np.mean([abs(r["fat_pred"] - r["fat_true"]) for r in records]))
+    raise ValueError(name)
 
 
-def summary_line(name: str, res: dict) -> str:
-    r = res[0.5]
-    return (f"{name:<28} F1@0.5={r['f1_pooled']:.3f}  précision={r['precision']:.3f}  "
-            f"rappel={r['recall']:.3f}  IoU pixel={res['pixel_iou_mean']:.3f}  "
-            f"erreur comptage={res['count_abs_error_mean']:.1f} obj/crop")
+def bootstrap(records, name, tau=0.5, minus=None, n_boot=2000, seed=0):
+    """Value and 95% interval of a metric (or of the paired difference with the records `minus`
+    of another method on the same images), resampling the original crops with replacement:
+    copies of one crop are not independent, so they are always drawn together."""
+    hosts = sorted({r["host"] for r in records})
+    by_host = {h: [r for r in records if r["host"] == h] for h in hosts}
+    by_host_minus = {h: [r for r in minus if r["host"] == h] for h in hosts} if minus else None
+
+    def value(chosen):
+        v = metric([r for h in chosen for r in by_host[h]], name, tau)
+        return v - metric([r for h in chosen for r in by_host_minus[h]], name, tau) if minus else v
+
+    rng = np.random.default_rng(seed)
+    draws = [value([hosts[i] for i in rng.integers(0, len(hosts), len(hosts))]) for _ in range(n_boot)]
+    return value(hosts), tuple(np.nanpercentile(draws, [2.5, 97.5]))
