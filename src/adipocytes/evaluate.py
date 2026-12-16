@@ -1,23 +1,24 @@
-"""Scores of a segmentation against the ground truth.
-
-score_image() matches the objects of one image once and keeps what every metric needs;
-metric() pools these records over a set of images, and bootstrap() gives its 95% interval by
-resampling the original crops. Every number of the report comes from this same matching.
-Inputs are instance images (0 = background, k = object k) at the crop's original size.
-"""
-
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 
 def object_ids(labels):
+    """Find all positive object labels in an instance mask.
+
+    Returns:
+        An array of object IDs.
+    """
     ids = np.unique(labels)
     return ids[ids > 0]
 
 
 def iou_matrix(gt, pred):
     """IoU of every (true object, predicted object) pair, rows and columns in the order of
-    object_ids(). The overlaps are counted in one pass with np.bincount."""
+    object_ids(). The overlaps are counted in one pass with np.bincount.
+
+    Returns:
+        A matrix of IoU scores for ground-truth and predicted objects.
+    """
     _, g = np.unique(gt, return_inverse=True)
     _, p = np.unique(pred, return_inverse=True)
     g, p = g.ravel(), p.ravel()
@@ -31,7 +32,11 @@ def iou_matrix(gt, pred):
 def match(gt, pred):
     """One-to-one pairing of true and predicted objects maximising the total IoU (Hungarian
     algorithm). Returns the (true id, predicted id, IoU) of the pairs with IoU >= 0.5:
-    they are the true positives (TP); the other objects are false positives / negatives."""
+    they are the true positives (TP); the other objects are false positives / negatives.
+
+    Returns:
+        A list of matched ground-truth IDs, prediction IDs and IoU scores.
+    """
     iou = iou_matrix(gt, pred)
     if not iou.size:
         return []
@@ -41,7 +46,11 @@ def match(gt, pred):
 
 
 def score_image(gt, pred, host, family):
-    """Everything the metrics need about one image. host = original crop (for the bootstrap)."""
+    """Everything the metrics need about one image. host = original crop (for the bootstrap).
+
+    Returns:
+        A dictionary of counts, matching scores and coverage values.
+    """
     union = np.logical_or(gt > 0, pred > 0).sum()
     return {"host": host, "family": family,
             "n_true": len(object_ids(gt)), "n_pred": len(object_ids(pred)),
@@ -53,7 +62,11 @@ def score_image(gt, pred, host, family):
 def metric(records, name, tau=0.5):
     """One score over a set of images. Object counts are pooled over the images (each adipocyte
     counts the same); pixel IoU is averaged over images. A pair matched at IoU 0.5 is a TP at a
-    stricter tau if its IoU >= tau (a pair above 0.5 is unique, so the matching does not change)."""
+    stricter tau if its IoU >= tau (a pair above 0.5 is unique, so the matching does not change).
+
+    Returns:
+        The requested metric value.
+    """
     tp = sum(sum(iou >= tau for iou in r["matched_ious"]) for r in records)
     n_true, n_pred = sum(r["n_true"] for r in records), sum(r["n_pred"] for r in records)
     if name == "f1":
@@ -76,12 +89,21 @@ def metric(records, name, tau=0.5):
 def bootstrap(records, name, tau=0.5, minus=None, n_boot=2000, seed=0):
     """Value and 95% interval of a metric (or of the paired difference with the records `minus`
     of another method on the same images), resampling the original crops with replacement:
-    copies of one crop are not independent, so they are always drawn together."""
+    copies of one crop are not independent, so they are always drawn together.
+
+    Returns:
+        The metric value and its lower and upper 95% interval bounds.
+    """
     hosts = sorted({r["host"] for r in records})
     by_host = {h: [r for r in records if r["host"] == h] for h in hosts}
     by_host_minus = {h: [r for r in minus if r["host"] == h] for h in hosts} if minus else None
 
     def value(chosen):
+        """Calculate the metric, or paired metric difference, for selected crops.
+
+        Returns:
+            The metric value or paired difference.
+        """
         v = metric([r for h in chosen for r in by_host[h]], name, tau)
         return v - metric([r for h in chosen for r in by_host_minus[h]], name, tau) if minus else v
 

@@ -1,9 +1,3 @@
-"""Baseline without learning, in the spirit of Adiposoft: white threshold + watershed.
-
-Fat is white: keep the white pixels, then split touching adipocytes with a watershed on the
-distance map, seeded at its maxima (one per adipocyte). A learned model must beat this.
-"""
-
 import numpy as np
 from scipy import ndimage as ndi
 from skimage.feature import peak_local_max
@@ -14,9 +8,12 @@ from skimage.segmentation import relabel_sequential, watershed
 
 def threshold_watershed(image, white=215, min_distance=13, min_diameter=10):
     """Instance labels of an RGB image at the harmonised scale (adipocytes ~24 px).
-
+    
     white: grey level above which a pixel is fat; min_distance: smallest distance between two
     adipocyte centres (px). Both were chosen on the validation crops.
+
+    Returns:
+        An instance-labelled mask at the harmonised image scale.
     """
     fat = opening(image.astype(float).mean(axis=-1) > white, disk(1))    # cut thin bridges
     min_area = int(np.pi * (min_diameter / 2) ** 2)

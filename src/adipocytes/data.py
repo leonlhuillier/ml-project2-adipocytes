@@ -1,18 +1,3 @@
-"""The lab's data: list the unique crops, split them, and load them at a common scale.
-
-What to know about data/ground_truth_round_2 (checked on 11 Nov 2026):
-* train/ (263 files) and test/ (29 files) contain only 130 + 15 different crops: most crops are
-  stored twice, under a UUID name and under their original name (same pixels).
-* Masks are uint16 instance images: 0 = background, k = adipocyte number k. They look black
-  in an image viewer because the values are tiny compared with 65535.
-* test/labels holds the predictions of the lab's own model, not ground truth.
-* Two image sources: numbered (or UUID) slides, where adipocytes are ~25 px wide, and .ndpi
-  slides, where they are ~85 px wide. ndpi crops are shrunk x0.25 so that every adipocyte
-  measures ~24 px (SCALE); predictions are resized back before scoring.
-* Two crops of slide H1812563 have an empty mask although they are full of adipocytes
-  (missing annotation): they are left out of training, validation and test.
-"""
-
 import csv
 import hashlib
 from dataclasses import dataclass
@@ -42,11 +27,20 @@ class Crop:
 
     @property
     def scale(self) -> float:
+        """Get the harmonisation scale for this crop.
+
+        Returns:
+            The scale factor for the crop image source.
+        """
         return SCALE[self.family]
 
 
 def data_dir() -> Path:
-    """data/ground_truth_round_2 (or 'data 2/ground_truth_round_2') in the repository."""
+    """data/ground_truth_round_2 (or 'data 2/ground_truth_round_2') in the repository.
+
+    Returns:
+        The path to the dataset directory.
+    """
     for folder in ("data", "data 2"):
         if (ROOT / folder / "ground_truth_round_2").is_dir():
             return ROOT / folder / "ground_truth_round_2"
@@ -54,15 +48,22 @@ def data_dir() -> Path:
 
 
 def slide_of(filename: str) -> str:
-    """'608.tif_r2.tif' -> '608.tif' (everything before the last '_rN')."""
+    """'608.tif_r2.tif' -> '608.tif' (everything before the last '_rN').
+
+    Returns:
+        The slide name extracted from the crop filename.
+    """
     return filename.rsplit("_r", 1)[0]
 
 
 def list_unique_crops() -> list[Crop]:
     """All crops of train/ and test/, each kept once (files with identical pixels are duplicates).
-
+    
     Duplicates also tell which slide names belong to the same slide (e.g. '350.tif' and a UUID):
     names that share a crop are merged, and the readable (non-UUID) name is kept.
+
+    Returns:
+        A sorted list of unique crops.
     """
     root = data_dir()
     duplicates = {}                                  # pixel hash -> [(folder, file name)]
@@ -76,6 +77,11 @@ def list_unique_crops() -> list[Crop]:
     parent = {}
 
     def root_of(slide):
+        """Find the representative name for a group of duplicate slides.
+
+        Returns:
+            The representative slide name.
+        """
         while parent.setdefault(slide, slide) != slide:
             slide = parent[slide]
         return slide
@@ -107,7 +113,11 @@ def list_unique_crops() -> list[Crop]:
 
 def split_crops(crops: list[Crop], seed: int = 42) -> dict[str, list[Crop]]:
     """Test = the lab's test folder; the lab's train folder is split at random into
-    75% training and 25% validation crops. Crops with a missing annotation are left out."""
+    75% training and 25% validation crops. Crops with a missing annotation are left out.
+
+    Returns:
+        A dictionary containing train, validation and test crop lists.
+    """
     lab_train = sorted((c for c in crops if c.folder == "train"), key=lambda c: str(c.image_path))
     np.random.default_rng(seed).shuffle(lab_train)
     n_val = round(0.25 * len(lab_train))
@@ -117,7 +127,11 @@ def split_crops(crops: list[Crop], seed: int = 42) -> dict[str, list[Crop]]:
 
 
 def load(crop: Crop, harmonise: bool = True):
-    """(RGB uint8 image, int32 instance mask); harmonise=True shrinks ndpi crops x0.25."""
+    """(RGB uint8 image, int32 instance mask); harmonise=True shrinks ndpi crops x0.25.
+
+    Returns:
+        The image array and instance mask array.
+    """
     image, mask = tifffile.imread(crop.image_path), tifffile.imread(crop.mask_path).astype(np.int32)
     if harmonise:
         image, mask = harmonise_image(image, crop), harmonise_mask(mask, crop)
@@ -125,20 +139,33 @@ def load(crop: Crop, harmonise: bool = True):
 
 
 def harmonise_image(image: np.ndarray, crop: Crop) -> np.ndarray:
+    """Resize an image to the common scale for its source.
+
+    Returns:
+        The original or rescaled image array.
+    """
     if crop.scale == 1.0:
         return image
     return rescale(image, crop.scale, channel_axis=-1, anti_aliasing=True, preserve_range=True).round().astype(np.uint8)
 
 
 def harmonise_mask(mask: np.ndarray, crop: Crop) -> np.ndarray:
-    """Nearest neighbour, so that no new object numbers appear."""
+    """Nearest neighbour, so that no new object numbers appear.
+
+    Returns:
+        The original or rescaled instance mask.
+    """
     if crop.scale == 1.0:
         return mask
     return rescale(mask, crop.scale, order=0, anti_aliasing=False, preserve_range=True).astype(np.int32)
 
 
 def to_shape(labels: np.ndarray, shape) -> np.ndarray:
-    """Resize a predicted instance image back to the crop's original size (nearest neighbour)."""
+    """Resize a predicted instance image back to the crop's original size (nearest neighbour).
+
+    Returns:
+        An instance mask at the requested shape.
+    """
     if labels.shape == tuple(shape):
         return labels
     return resize(labels, shape, order=0, anti_aliasing=False, preserve_range=True).astype(np.int32)
@@ -146,7 +173,11 @@ def to_shape(labels: np.ndarray, shape) -> np.ndarray:
 
 def load_generated(folder: Path, crops: list[Crop]) -> list[Crop]:
     """Images generated from original crops (augmented training/validation images, perturbed test
-    copies), listed in folder/manifest.csv. Each keeps the image type, hence the scale, of its host."""
+    copies), listed in folder/manifest.csv. Each keeps the image type, hence the scale, of its host.
+
+    Returns:
+        A list of generated Crop objects.
+    """
     hosts = {(c.folder, c.name): c for c in crops}
     with open(folder / "manifest.csv", newline="") as f:
         rows = list(csv.DictReader(f))
@@ -162,7 +193,11 @@ def load_generated(folder: Path, crops: list[Crop]) -> list[Crop]:
 
 def cell_diameter(masks: list[np.ndarray]) -> float:
     """Median adipocyte diameter in pixels: per image, the median of sqrt(area) / (sqrt(pi) / 2)
-    (diameter of a disc of the same area), then the median over images (as cellpose.utils.diameters)."""
+    (diameter of a disc of the same area), then the median over images (as cellpose.utils.diameters).
+
+    Returns:
+        The median equivalent cell diameter in pixels.
+    """
     per_image = []
     for m in masks:
         if m.max() > 0:
@@ -173,7 +208,11 @@ def cell_diameter(masks: list[np.ndarray]) -> float:
 
 def evaluation_sets(crops: list[Crop]) -> dict[str, list[Crop]]:
     """{set name: crops}: the test crops, then each perturbed copy of them (robustness test,
-    made by scripts/augment.py --robustness)."""
+    made by scripts/augment.py --robustness).
+
+    Returns:
+        A dictionary of evaluation set names and their crop lists.
+    """
     sets = {"test": split_crops(crops)["test"]}
     for folder in sorted((data_dir() / "augmented" / "robustness").glob("*")):
         sets[f"robustness/{folder.name}"] = load_generated(folder, crops)
