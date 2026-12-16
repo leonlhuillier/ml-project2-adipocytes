@@ -1,16 +1,3 @@
-"""All figures and numbers of the report, from saved results (no model is run).
-
-    python scripts/figures.py
-
-Reads results/scores.json (scripts/evaluate.py), results/predictions/, models/*/ and the augmented
-images; writes reports/figures/report_*.pdf (+ .png) and reports/report_numbers.tex. The .tex
-file defines one LaTeX macro per number used in the text (e.g. \\SNF = test F1 of StarDist
-without augmentation) and the rows of the results table, so the report follows the results.
-
-Codes: TW threshold, CZ Cellpose 2 without training, SN / SA StarDist without / with augmentation,
-SL StarDist with augmentation at its last epoch, CN / CA Cellpose 2 without / with augmentation.
-"""
-
 import csv
 import json
 import sys
@@ -52,25 +39,46 @@ plt.rcParams.update({"font.size": 7, "axes.titlesize": 7.5, "axes.labelsize": 7,
 
 
 def save(fig, name):
+    """Save a figure as PDF and PNG.
+
+    Returns:
+        None.
+    """
     FIGURES.mkdir(parents=True, exist_ok=True)
+
     for ext in ("pdf", "png"):
         fig.savefig(FIGURES / f"{name}.{ext}", dpi=300 if ext == "png" else None, bbox_inches="tight",
                     pad_inches=0.02)
+
     print("->", FIGURES / f"{name}.pdf")
 
 
 def read_csv(path):
+    """Read numeric values from a CSV file.
+
+    Returns:
+        A list of dictionaries containing numeric values.
+    """
     with open(path, newline="") as f:
         return [{k: float(v) for k, v in row.items() if v != ""} for row in csv.DictReader(f)]
 
 
 def run_info(name):
+    """Read metadata for a training run.
+
+    Returns:
+        A dictionary of run metadata.
+    """
     return json.load(open(MODELS / name / "run.json"))
 
 
 # --------------------------------------------------------------------------- figures
 def fig_augmentation():
-    """One training crop and some of its augmented versions (240 x 240 window)."""
+    """One training crop and some of its augmented versions (240 x 240 window).
+
+    Returns:
+        None; saves the figure.
+    """
     root = data_dir()
     image = lambda folder, name: tifffile.imread(root / folder / "images" / name)  # noqa: E731
     win = np.s_[180:420, 180:420]
@@ -87,23 +95,31 @@ def fig_augmentation():
               ("erase + blur + rotate", image("augmented/train", "train_232.tif_r2_aug1.tif")[win])]
     panels[1][1][find_boundaries(pasted[win], mode="outer")] = (255, 0, 0)
     fig, axes = plt.subplots(1, len(panels), figsize=(7.1, 1.35))
+
     for ax, (title, im) in zip(axes, panels):
         ax.imshow(im)
         ax.set_title(title, color=TEXT)
         ax.axis("off")
+
     fig.tight_layout(pad=0.2)
     save(fig, "report_augmentation")
 
 
 def fig_convergence():
-    """F1 on the original validation crops during training, against training time."""
+    """F1 on the original validation crops during training, against training time.
+
+    Returns:
+        None; saves the figure.
+    """
     fig, ax = plt.subplots(figsize=(3.45, 1.8))
+
     for name in ("sd_he_noaug", "sd_he_aug", "cp2_noaug", "cp2_aug"):
         label, colour, filled = METHODS[name]
         info, history = run_info(name), read_csv(MODELS / name / "val_f1_history.csv")
         minutes = [h["epoch"] / info["epochs"] * info["train_minutes"] for h in history]
         ax.plot(minutes, [h["f1"] for h in history], color=colour, lw=1.4, ls="-" if filled else "--", marker="o",
                 ms=2.5, markerfacecolor=colour if filled else "white", label=label)
+
     # StarDist with augmentation keeps the weights of the epoch with the lowest validation loss
     losses = [h["val_loss"] for h in read_csv(MODELS / "sd_he_aug" / "history.csv")]
     info = run_info("sd_he_aug")
@@ -120,47 +136,65 @@ def fig_convergence():
 
 
 def fig_robustness(scores):
-    """(a) F1 of every method on each perturbed copy of the test set; (b) gain due to augmentation."""
+    """(a) F1 of every method on each perturbed copy of the test set; (b) gain due to augmentation.
+
+    Returns:
+        None; saves the figure.
+    """
     y = np.arange(len(VARIANTS))[::-1].astype(float)
     fig, ax = plt.subplots(1, 2, figsize=(7.1, 2.6), gridspec_kw={"width_ratios": [1.45, 1]})
+
     for k, (method, (label, colour, filled)) in enumerate(METHODS.items()):
         ax[0].scatter([metric(scores[method][v], "f1") for v in VARIANTS], y + (k - 2.5) * 0.12, s=12, label=label,
                       facecolor=colour if filled else "white", edgecolor=colour, linewidth=1.0, zorder=3)
+
     ax[0].set_yticks(y, [name for _, name in VARIANTS.values()])
     ax[0].set_xlabel("test F1 at IoU 0.5", color=TEXT2)
     ax[0].set_xlim(0.2, 1)
     ax[0].set_title("(a) F1 on perturbed copies of the 14 test crops", color=TEXT, loc="left")
     fig.legend(*ax[0].get_legend_handles_labels(), frameon=False, loc="lower center", ncol=len(METHODS),
                bbox_to_anchor=(0.5, -0.01), handletextpad=0.2, columnspacing=1.2)
+
     for offset, (a, b, colour, label) in ((0.13, ("sd_he_aug", "sd_he_noaug", BLUE, "StarDist")),
                                            (-0.13, ("cp2_aug", "cp2_noaug", ORANGE, "Cellpose 2"))):
+
         for i, v in enumerate(VARIANTS):
             d, interval = bootstrap(scores[a][v], "f1", minus=scores[b][v])
             ax[1].plot(interval, [y[i] + offset] * 2, color=colour, lw=1.1)
             ax[1].scatter([d], [y[i] + offset], color=colour, s=12, zorder=3, label=label if i == 0 else None)
+
     ax[1].axvline(0, color="#999999", lw=0.8)
     ax[1].set_yticks(y, [""] * len(y))
     ax[1].set_xlabel("F1 with aug. - F1 without aug. (95% interval)", color=TEXT2)
     ax[1].set_title("(b) Effect of training augmentation", color=TEXT, loc="left")
     ax[1].legend(frameon=False, loc="upper right")
+
     for a_ in ax:
         style(a_)
         a_.grid(axis="x", color="#e6e6e6", linewidth=0.6)
         a_.grid(axis="y", visible=False)
+
         for separator in (y[1] - 0.5, y[6] - 0.5):        # training transformations | never seen
             a_.axhline(separator, color="#cccccc", lw=0.6, ls=":")
+
     fig.tight_layout(pad=0.3, rect=(0, 0.07, 1, 1))
     save(fig, "report_robustness")
 
 
 def fig_tau(scores):
-    """Test F1 as the IoU required for a match increases."""
+    """Test F1 as the IoU required for a match increases.
+
+    Returns:
+        None; saves the figure.
+    """
     taus = [0.5, 0.6, 0.7, 0.8, 0.9]
     fig, ax = plt.subplots(figsize=(3.45, 1.75))
+
     for method, (label, colour, filled) in METHODS.items():
         ax.plot(taus, [metric(scores[method]["test"], "f1", t) for t in taus], color=colour, lw=1.2,
                 ls="-" if filled else "--", marker="o", ms=2.5, markerfacecolor=colour if filled else "white",
                 label=label)
+
     ax.set_xlabel(r"IoU matching threshold $\tau$", color=TEXT2)
     ax.set_ylabel("test F1", color=TEXT2)
     ax.set_ylim(0, 1)
@@ -171,12 +205,17 @@ def fig_tau(scores):
 
 
 def fig_predictions():
-    """Every method on two test crops: the numbered and the ndpi crop with the most adipocytes."""
+    """Every method on two test crops: the numbered and the ndpi crop with the most adipocytes.
+
+    Returns:
+        None; saves the figure.
+    """
     test = split_crops(list_unique_crops())["test"]
     most = lambda family: max((c for c in test if c.family == family),  # noqa: E731
                               key=lambda c: len(np.unique(load(c, harmonise=False)[1])))
     rows = [(most("numbered"), "numbered slide\n(200×200 zoom)"), (most("ndpi"), "ndpi slide\n(whole crop)")]
     fig, axes = plt.subplots(2, len(METHODS) + 1, figsize=(7.16, 3.06))
+
     for row, (crop, label) in enumerate(rows):
         image, gt = load(crop, harmonise=False)
         h, w = gt.shape
@@ -185,6 +224,7 @@ def fig_predictions():
         axes[row, 0].set_ylabel(label, fontsize=6.5, color=TEXT)
         if row == 0:
             axes[row, 0].set_title("Image + ground truth", fontsize=6.5, color=TEXT, pad=11)
+
         for ax, (method, (name, _, _)) in zip(axes[row, 1:], METHODS.items()):
             tp, fp, fn = show_outcomes(ax, image, gt, tifffile.imread(PREDICTIONS / method / "test" / crop.name),
                                        window, lw=0.55)
@@ -192,7 +232,9 @@ def fig_predictions():
                 ax.set_title(name.replace(", ", ",\n", 1), fontsize=6, color=TEXT, pad=11, linespacing=1.0)
             ax.text(0.5, -0.03, f"F1 {2 * tp / (2 * tp + fp + fn):.2f} · {fp} FP · {fn} FN", transform=ax.transAxes,
                     ha="center", va="top", fontsize=5.3, color=TEXT2)
+
         print(f"   row {row + 1}: {crop.name}")
+
     outcome_legend(fig, y=-0.01, fontsize=6)
     fig.subplots_adjust(left=0.025, right=0.995, top=0.86, bottom=0.12, wspace=0.04, hspace=0.32)
     save(fig, "report_qualitative")
@@ -200,11 +242,22 @@ def fig_predictions():
 
 # --------------------------------------------------------------------------- numbers
 def signed(x):
+    """Format a signed value for LaTeX.
+
+    Returns:
+        A formatted string.
+    """
     return f"{x:+.3f}".replace("-", "$-$").replace("+", "$+$")
 
 
 def numbers(scores):
+    """Calculate and write report numbers and the results table.
+
+    Returns:
+        None.
+    """
     macros, table = {}, {}
+
     for code, method in CODES.items():
         test = scores[method]["test"]
         m = {"F": metric(test, "f1"), "Fnine": metric(test, "f1", 0.9), "P": metric(test, "precision"),
@@ -215,22 +268,28 @@ def numbers(scores):
              "Sec": scores[method]["seconds_per_crop"],
              "Tmin": run_info(method)["train_minutes"] if (MODELS / method / "run.json").exists() else 0.0}
         m["Flo"], m["Fhi"] = bootstrap(test, "f1")[1]
+
         for key, value in m.items():
             macros[code + key] = (f"{value:.1f}" if key in ("Cnt", "Tmin") else
                                   f"{value:.2f}" if key == "Sec" and value < 1 else
                                   f"{value:.1f}" if key == "Sec" else f"{value:.3f}")
+
         if (MODELS / method / "thresholds.json").exists():               # StarDist: probability / NMS
             t = json.load(open(MODELS / method / "thresholds.json"))
             macros[code + "thr"] = f"{t['prob']:.2f}\\,/\\,{t['nms']:.1f}"
+
         for v, (short, _) in VARIANTS.items():
             if v in scores[method]:
                 macros[f"r{code}{short}"] = f"{metric(scores[method][v], 'f1'):.3f}"
+
         table[code] = m
 
     for pair, (a, b) in PAIRS.items():
+
         for v, (short, _) in VARIANTS.items():
             d, (lo, hi) = bootstrap(scores[a][v], "f1", minus=scores[b][v])
             macros[f"d{pair}{short}"], macros[f"ci{pair}{short}"] = signed(d), f"[{signed(lo)}, {signed(hi)}]"
+
         for short, name, tau in (("Px", "pixel_iou", 0.5), ("Nine", "f1", 0.9), ("Mi", "matched_iou", 0.5)):
             d, (lo, hi) = bootstrap(scores[a]["test"], name, tau, minus=scores[b]["test"])
             macros[f"d{short}{pair}"], macros[f"ci{short}{pair}"] = signed(d), f"[{signed(lo)}, {signed(hi)}]"
@@ -244,8 +303,10 @@ def numbers(scores):
                ("Cnt", 1, min), ("Fat", 3, min), ("Fndpi", 2, max), ("Fnum", 2, max)]
     best = {c: pick(round(m[c], d) for code, m in table.items() if code != "SL") for c, d, pick in columns}
     rows = []
+
     for code, m in table.items():
         cells = [names[code], f"{m['Tmin']:.0f}", f"{m['Sec']:.2f}" if m["Sec"] < 1 else f"{m['Sec']:.1f}"]
+
         for c, d, _ in columns:
             s = f"{m[c]:.{d}f}".removeprefix("0")
             if code != "SL" and round(m[c], d) == best[c]:
@@ -253,7 +314,9 @@ def numbers(scores):
             if c == "F":
                 s += rf" {{\scriptsize [{m['Flo']:.3f}, {m['Fhi']:.3f}]}}".replace("0.", ".")
             cells.append(s)
+
         rows.append(" & ".join(cells) + r" \\" + ("\n\\midrule" if code == "CZ" else ""))
+
     out = ROOT / "reports" / "report_numbers.tex"
     out.write_text("% generated by scripts/figures.py -- do not edit\n"
                    + "\n".join(f"\\newcommand{{\\{k}}}{{{v}}}" for k, v in sorted(macros.items()))

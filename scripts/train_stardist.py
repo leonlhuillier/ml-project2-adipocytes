@@ -1,22 +1,3 @@
-"""Fine-tune StarDist on the adipocytes (environment `stardist`).
-
-    python scripts/train_stardist.py --name sd_he_noaug
-    python scripts/train_stardist.py --name sd_he_aug --augmented
-    python scripts/train_stardist.py --name sd_he_aug_last --last-epoch-of sd_he_aug
-
-Starts from the public '2D_versatile_he' model (H&E nuclei) and trains for 60 epochs of 100
-steps on batches of 8 random 128x128 patches (Adam, learning rate 1e-4, halved after 10 epochs
-without improvement of the validation loss). --augmented adds the augmented images
-(scripts/augment.py) to the training AND validation sets. The weights with the lowest validation
-loss are kept, then the probability and NMS thresholds that maximise the validation F1.
-Every 10 epochs, the F1 on the 31 original validation crops is written to val_f1_history.csv.
-
---last-epoch-of RUN does not train: it keeps the last-epoch weights of RUN and chooses the
-thresholds on the original validation crops only (model selection without augmented images).
-
-Output: models/<name>/ (weights, thresholds.json, history.csv, val_f1_history.csv, run.json).
-"""
-
 import argparse
 import json
 import shutil
@@ -35,7 +16,11 @@ EPOCHS, STEPS = 60, 100
 
 
 def prepare(crops):
-    """Normalised images and masks with filled holes, at the harmonised scale."""
+    """Normalised images and masks with filled holes, at the harmonised scale.
+
+    Returns:
+        Lists of normalised images and filled instance masks.
+    """
     from csbdeep.utils import normalize
     from stardist import fill_label_holes
     pairs = [load(c) for c in crops]
@@ -45,11 +30,20 @@ def prepare(crops):
 
 def validation_f1(model, X, Y, path, every=10):
     """Keras callback: F1 at IoU 0.5 on the original validation crops every `every` epochs,
-    with fixed thresholds (0.5 / 0.4), for the convergence curves."""
+    with fixed thresholds (0.5 / 0.4), for the convergence curves.
+
+    Returns:
+        A Keras callback that records validation F1.
+    """
     from tensorflow.keras.callbacks import Callback
 
     class ValidationF1(Callback):
         def on_epoch_end(self, epoch, logs=None):
+            """Record validation F1 at the configured epochs.
+
+            Returns:
+                None.
+            """
             if (epoch + 1) % every:
                 return
             preds = [model.predict_instances(x, prob_thresh=0.5, nms_thresh=0.4, show_tile_progress=False,
@@ -63,6 +57,11 @@ def validation_f1(model, X, Y, path, every=10):
 
 
 def train(name, augmented, train_copy=None):
+    """Train StarDist and save its weights and run information.
+
+    Returns:
+        None.
+    """
     from stardist.models import StarDist2D
     from tensorflow.keras.callbacks import CSVLogger
 
@@ -106,10 +105,17 @@ def train(name, augmented, train_copy=None):
 
 
 def keep_last_epoch(name, run):
+    """Copy the last checkpoint and optimise its thresholds.
+
+    Returns:
+        None.
+    """
     from stardist.models import StarDist2D
     (MODELS / name).mkdir(parents=True, exist_ok=True)
+
     for f in ("config.json", "run.json", "history.csv", "val_f1_history.csv"):
         shutil.copy(MODELS / run / f, MODELS / name / f)
+
     shutil.copy(MODELS / run / "weights_last.h5", MODELS / name / "weights_best.h5")
     model = StarDist2D(None, name=name, basedir=str(MODELS))
     model.optimize_thresholds(*prepare(split_crops(list_unique_crops())["val"]))

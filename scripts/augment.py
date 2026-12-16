@@ -1,21 +1,3 @@
-"""Generate augmented images (environment `stardist`: nuclei are found with StarDist).
-
-    python scripts/augment.py                # 5 new images per training and validation crop
-    python scripts/augment.py --robustness   # perturbed copies of the test crops
-
-Training and validation: each new image is an original crop with 1 to 3 transformations chained
-at random (augment_chain). Training images use only training crops (host and donor), validation
-images only validation crops; the test set is never augmented. Pasted adipocytes come from a
-crop of the same image type, and their sizes are scaled to it.
-
-Robustness test only (other seed): 5 copies per test crop with a random chain, 2 copies with
-each transformation alone, and 2 copies with each perturbation never used in training (noise,
-JPEG, strong blur, strong colour). Pasted adipocytes come from other test crops.
-
-Output: data/ground_truth_round_2/augmented/{train, val, robustness/<variant>}/
-        with images/, masks/ (original resolution) and manifest.csv.
-"""
-
 import argparse
 import csv
 import shutil
@@ -39,6 +21,11 @@ class Host:
     (other crops of the same part) and its nuclei."""
 
     def __init__(self, crop, part_crops, nuclei_model):
+        """Load a crop and prepare its potential donors and nuclei.
+
+        Returns:
+            None.
+        """
         self.crop = crop
         self.image, self.mask = load(crop, harmonise=False)
         self.size_scale = 1.0 if crop.family == "ndpi" else 0.25
@@ -46,18 +33,29 @@ class Host:
         self.nuclei = A.detect_nuclei(nuclei_model, self.image, crop.family) if self.donors else None
 
     def draw_donor(self, rng):
+        """Choose and load a random donor crop.
+
+        Returns:
+            The donor crop and its image-mask pair.
+        """
         donor = self.donors[int(rng.integers(len(self.donors)))]
         return donor, load(donor, harmonise=False)
 
 
 def save(folder, images):
-    """images: list of (file name, image, mask, manifest row)."""
+    """images: list of (file name, image, mask, manifest row).
+
+    Returns:
+        None; writes images, masks and a manifest.
+    """
     shutil.rmtree(folder, ignore_errors=True)
     (folder / "images").mkdir(parents=True)
     (folder / "masks").mkdir(parents=True)
+
     for name, image, mask, _ in images:
         tifffile.imwrite(folder / "images" / name, image)
         tifffile.imwrite(folder / "masks" / name, mask.astype(np.uint16))
+
     with open(folder / "manifest.csv", "w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=list(images[0][3]))
         writer.writeheader()
@@ -66,9 +64,16 @@ def save(folder, images):
 
 
 def training_images(parts, nuclei_model, out_root, rng):
+    """Generate augmented training and validation images.
+
+    Returns:
+        None; writes the generated datasets.
+    """
     for part in ("train", "val"):
         images = []
+
         for host in (Host(c, parts[part], nuclei_model) for c in parts[part]):
+
             for j in range(PER_CROP):
                 donor, donor_pair = host.draw_donor(rng) if host.donors else (None, None)
                 image, mask, ops = A.augment_chain(host.image, host.mask, rng, donor_pair, host.nuclei,
@@ -80,14 +85,24 @@ def training_images(parts, nuclei_model, out_root, rng):
                     "donor_name": donor.name if pasted else "", "operations": "+".join(ops),
                     "adipocytes_before": A.count_adipocytes(host.mask),
                     "adipocytes_after": A.count_adipocytes(mask)}))
+
             print(f"  {part} {len(images) // PER_CROP}/{len(parts[part])} {ops}", flush=True)
+
         save(out_root / part, images)
 
 
 def robustness_images(parts, nuclei_model, out_root, rng):
+    """Generate perturbed test images for robustness evaluation.
+
+    Returns:
+        None; writes the generated datasets.
+    """
     variants = {v: [] for v in ["chain"] + SINGLE + UNSEEN}
+
     for host in (Host(c, parts["test"], nuclei_model) for c in parts["test"]):
+
         for variant, images in variants.items():
+
             for j in range(PER_CROP if variant == "chain" else 2):
                 if variant == "chain":
                     donor = host.draw_donor(rng)[1] if host.donors else None
@@ -105,12 +120,19 @@ def robustness_images(parts, nuclei_model, out_root, rng):
                     name = f"test_{Path(host.crop.name).stem}_{variant}{j + 1}.tif"
                     images.append((name, *out, {"generated_image": name, "host_folder": "test",
                                                 "host_name": host.crop.name, "operations": ops}))
+
         print(f"  {host.crop.name}", flush=True)
+
     for variant, images in variants.items():
         save(out_root / "robustness" / variant, images)
 
 
 def main():
+    """Parse arguments and generate the requested augmented dataset.
+
+    Returns:
+        None.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument("--robustness", action="store_true", help="perturbed test copies instead of training images")
     args = ap.parse_args()
