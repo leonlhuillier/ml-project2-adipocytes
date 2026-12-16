@@ -24,9 +24,8 @@ Run the commands below from the main project folder, `ml-project2-adipocytes`, w
 │   ├── augment.py                  # Generate augmented train/validation or perturbed test copies
 │   ├── train_stardist.py           # Fine-tune pretrained StarDist H&E weights
 │   ├── train_cellpose.py           # Fine-tune Cellpose 2 cyto2 weights
-│   ├── train_cellpose_sam.py       # SAM fine-tuning entry point (see implementation note below)
+│   ├── train_cellpose_sam.py       # Fine-tune pretrained Cellpose-SAM
 │   ├── predict.py                  # Shared prediction entry point, including SAM
-│   ├── predict_cellpose_sam.py     # Dedicated SAM entry point (see implementation note below)
 │   ├── evaluate.py                 # Score predictions and export adipocyte measurements
 │   ├── training_effects.py         # Compare individual training augmentations on original test images
 │   ├── adipocyte_measurements.py   # Export counts, cell sizes and fat-fraction tables/figures
@@ -38,6 +37,7 @@ Run the commands below from the main project folder, `ml-project2-adipocytes`, w
 │   ├── augmentation.py             # Image and mask transformations
 │   ├── baselines.py                # Threshold and watershed baseline
 │   ├── models.py                   # Shared adapters for StarDist, Cellpose 2 and Cellpose-SAM
+│   ├── cellpose_sam.py             # Cellpose-SAM loading and segmentation helpers for training
 │   ├── evaluate.py                 # Matching, metrics and bootstrap confidence intervals
 │   └── viz.py                      # Visualization helpers
 ├── models/                         # Local trained weights and histories (not versioned)
@@ -87,7 +87,7 @@ Each YAML file declares the environment name, Python version and packages instal
 | --- | --- | --- | --- |
 | `stardist` | 3.11 | TensorFlow, StarDist, CSBDeep, JupyterLab | StarDist training/prediction, augmentation and the first four notebooks |
 | `cellpose2` | 3.10 | Cellpose 2.3.2, with PyTorch installed as a dependency | Pretrained cyto2 and fine-tuned Cellpose 2 |
-| `cellpose-sam` | 3.11 | Cellpose 4.2.1.1, PyTorch, imagecodecs, ipykernel | Cellpose-SAM inference and the SAM/comparison notebooks |
+| `cellpose-sam` | 3.11 | Cellpose 4.2.1.1, PyTorch, imagecodecs, ipykernel | Cellpose-SAM training and inference, and the SAM/comparison notebooks |
 
 Separate environments keep the model dependencies isolated. In particular, Cellpose 2 and Cellpose-SAM require different versions of the same `cellpose` package and cannot share one installation. Activate the matching environment before running a model. Evaluation of saved masks does not require loading model weights.
 
@@ -157,31 +157,33 @@ python scripts/predict.py cp2_noaug60 cp2_aug60
 
 These are additional experiments, not aliases for `cp2_noaug` and `cp2_aug`. With an explicit epoch count, the script uses original validation crops and records loss histories.
 
-### Train and redict with Cellpose-SAM
+### Train and predict with Cellpose-SAM
 
 ```bash
 conda activate cellpose-sam
 python scripts/predict.py cpsam_v2
 ```
 
-The pretrained Cellpose-SAM model can be used directly without additional training. The predicted segmentation masks are saved in `results/predictions/cpsam_v2/`. The same experiment can also be run using notebooks/05_cellpose_sam ipynb. The checkpoint parameter determines which model weights are used:
+This runs the pretrained model without fine-tuning and saves masks in `results/predictions/cpsam_v2/test/`. The pretrained weights may be downloaded on first use. The same inference experiment can also be run in `notebooks/05_cellpose_sam.ipynb`.
 
-* checkpoint = None: uses the original pretrained weights.
-* checkpoint = <path_to_checkpoint>: uses previously fine-tuned weights.
+To train Cellpose-SAM on the adipocyte images, first generate the augmented data as described above, then run:
 
-If the fine-tuned models are already available, predictions can be generated without retraining:
-
-* models/cpsam_noaug/: model fine-tuned without data augmentation.
-* models/cpsam_aug/: model fine-tuned with data augmentation.
-
-Each model directory must contain its training metadata (run.json) and its final weights (models/<run>/models/<run>).   
-
-To evaluate these fine-tuned models, run the following commands:
 ```bash
-python scripts/predict.py cpsam_noaug cpsam_aug
+conda activate cellpose-sam
+python scripts/train_cellpose_sam.py --name cpsam_noaug
+python scripts/train_cellpose_sam.py --name cpsam_aug --augmented
 ```
 
-**SAM training implementation note:** `scripts/train_cellpose_sam.py` and `scripts/predict_cellpose_sam.py` currently import `adipocytes.cellpose_sam`, but that module is absent from this checkout. These dedicated entry points will fail until the module is restored or their imports are updated. Use the shared `predict.py` command or notebook 05 for inference. The training script defines `--name`, `--augmented`, `--epochs`, `--batch-size` and `--dry-run`; its intended default is the same 5,880-image budget, with run names `cpsam_noaug` and `cpsam_aug`. Reproducing those training runs requires resolving the missing-module dependency first.
+The first run uses the original training images; the second also uses the generated training copies. By default, each run uses an approximately 5,880-image training budget: 60 epochs without augmentation and 10 with augmentation for the supplied dataset. The script also evaluates checkpoints on the original validation crops. Use a new `cpsam_` name if a run directory already exists; training does not overwrite it. You can check the data split and settings without training using `python scripts/train_cellpose_sam.py --dry-run` or `python scripts/train_cellpose_sam.py --augmented --dry-run`.
+
+To generate predictions from the two trained models:
+
+```bash
+python scripts/predict.py cpsam_noaug cpsam_aug
+python scripts/evaluate.py
+```
+
+The prediction command also works with existing trained models, without retraining. Each run must contain `models/<run>/run.json` and `models/<run>/models/<run>` (the final weights). Predictions are written to `results/predictions/<run>/test/` and can overwrite existing predictions for the same run. `evaluate.py` scores the saved masks; it does not retrain the model.
 
 ### Evaluate and inspect the results
 
