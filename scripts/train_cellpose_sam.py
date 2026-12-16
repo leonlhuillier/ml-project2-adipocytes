@@ -19,19 +19,32 @@ from adipocytes.models import MODELS, checkpoints, to_grey, train_diameter
 
 
 def prepare(group):
+    """Load and convert crops for Cellpose-SAM.
+
+    Returns:
+        Lists of grayscale images and masks.
+    """
     images, masks = [], []
+
     for crop in group:
         image, mask = load(crop)
         images.append(to_grey(image).round().astype(np.uint8))
         masks.append(mask.astype(np.uint16))
+
     return images, masks
 
 
 def groups(augmented):
+    """Prepare training and validation crop groups.
+
+    Returns:
+        Training, validation and original validation crop lists.
+    """
     crops = list_unique_crops()
     parts = split_crops(crops)
     original_val = parts["val"].copy()
     if augmented:
+
         for key in ("train", "val"):
             folder = data_dir() / "augmented" / key
             if not (folder / "manifest.csv").is_file():
@@ -41,10 +54,16 @@ def groups(augmented):
             if not extra or any(c.host not in hosts for c in extra):
                 raise ValueError(f"Empty or inconsistent {key} augmentation manifest")
             parts[key].extend(extra)
+
     return parts["train"], parts["val"], original_val
 
 
 def fit(model, folder, training, validation, epochs, batch_size):
+    """Train the model and save its loss history.
+
+    Returns:
+        The final weights path and training time in minutes.
+    """
     images, masks = prepare(training)
     val_images, val_masks = prepare(validation)
     # Cellpose calls its validation arguments test_data/test_labels. Never pass the test split.
@@ -57,25 +76,35 @@ def fit(model, folder, training, validation, epochs, batch_size):
     minutes = (time.monotonic() - start) / 60
     with (folder / "history.csv").open("w") as out:
         out.write("epoch,loss,val_loss\n")
+
         for i, loss in enumerate(losses):
             # Cellpose 4.2.1.1 stores zeros between validation passes.
             val = val_losses[i] if i == 5 or i % 10 == 0 else ""
             out.write(f"{i + 1},{loss},{val}\n")
+
     return Path(final), minutes
 
 
 def validate(folder, original, final, epochs):
     # Cellpose 4 saves intermediate checkpoints with zero-based indices and the last without a suffix.
+    """Score saved checkpoints on the original validation crops.
+
+    Returns:
+        None; writes validation scores.
+    """
     weights = [(int(p.name.rsplit("_", 1)[1]) + 1, p) for p in checkpoints(folder.name)]
     diameter = train_diameter()
     with (folder / "val_f1_history.csv").open("w") as out:
         print("epoch,f1", file=out)
+
         for epoch, path in weights + [(epochs, final)]:
             segment = segmenter(load_model(path), diameter)
             rows = []
+
             for crop in original:
                 image, mask = load(crop)
                 rows.append(score_image(mask, segment(image), crop.host, crop.family))
+
             del segment
             f1 = metric(rows, "f1")
             print(f"{epoch},{f1:.4f}", file=out, flush=True)
@@ -83,6 +112,11 @@ def validate(folder, original, final, epochs):
 
 
 def main():
+    """Parse options and run Cellpose-SAM training and validation.
+
+    Returns:
+        None.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--augmented", action="store_true")
     parser.add_argument("--name", help="New run directory name, default cpsam_noaug or cpsam_aug")

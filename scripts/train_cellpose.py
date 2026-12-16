@@ -1,22 +1,3 @@
-"""Fine-tune Cellpose 2 (cyto2 weights) on the adipocytes (environment `cellpose2`).
-
-    python scripts/train_cellpose.py --name cp2_noaug
-    python scripts/train_cellpose.py --name cp2_aug --augmented --lowmem
-
-Cellpose visits every training image once per epoch. To see the same number of images (5880)
-with and without augmentation, it trains 60 epochs on the 98 original crops and 10 epochs on
-the 588 original + augmented images. SGD (momentum 0.9, learning rate 0.1 reached by a linear
-warm-up over the first sixth of the epochs, weight decay 1e-4) on batches of 8 random 224x224
-patches, with Cellpose's own random rotations and rescaling. Images are given in grey levels,
-with the median adipocyte diameter. The last epoch is kept (Cellpose's default); the F1 of each
-checkpoint on the 31 original validation crops is written to val_f1_history.csv.
-
---lowmem keeps the training images and flows in 16-bit floats (3x less memory; needed for the
-augmented run with 7 GB of RAM; rounding error ~1e-3).
-
-Output: models/<name>/ (models/<name>_epoch_<k> checkpoints, val_f1_history.csv, run.json).
-"""
-
 import argparse
 import json
 import logging
@@ -37,27 +18,53 @@ IMAGES_SEEN = 5880                       # 60 epochs x 98 original crops
 
 def use_low_memory():
     """Make Cellpose keep its normalised images and flow fields in float16 (converted back to
-    float32 batch by batch before the network)."""
+    float32 batch by batch before the network).
+
+    Returns:
+        None; replaces selected Cellpose functions in memory.
+    """
     from cellpose import dynamics, transforms
     labels_to_flows, reshape, rotate_and_resize = (dynamics.labels_to_flows, transforms.reshape_train_test,
                                                    transforms.random_rotate_and_resize)
 
     def flows16(labels, files=None, **kw):
+        """Calculate flow fields and convert them to float16.
+
+        Returns:
+            A list of float16 flow arrays.
+        """
         return [labels_to_flows([lab], **kw)[0].astype(np.float16) for lab in labels]
 
     def reshape16(train_data, train_labels, test_data, test_labels, channels, normalize):
+        """Prepare training and validation data in float16 chunks.
+
+        Returns:
+            Prepared data and labels, followed by a success flag.
+        """
         def chunks(data, labels):                # 50 images at a time, to avoid a float32 copy of all
+            """Prepare data and labels in smaller batches.
+
+            Returns:
+                A pair of prepared data and label lists.
+            """
             out_data, out_labels = [], []
+
             for i in range(0, len(data), 50):
                 d, lab, *_ = reshape(data[i:i + 50], labels[i:i + 50], None, None, channels, normalize)
                 out_data += [x.astype(np.float16) for x in d]
                 out_labels += lab
+
             return out_data, out_labels
         train_data, train_labels = chunks(train_data, train_labels)
         test_data, test_labels = chunks(test_data, test_labels)
         return train_data, train_labels, test_data, test_labels, True
 
     def rotate_and_resize32(X, Y=None, **kw):
+        """Convert inputs to float32 before augmentation.
+
+        Returns:
+            The output of Cellpose rotation and resizing.
+        """
         return rotate_and_resize([x.astype(np.float32) for x in X],
                                  Y=None if Y is None else [y.astype(np.float32) for y in Y], **kw)
 
@@ -66,14 +73,28 @@ def use_low_memory():
 
 
 def record_losses(model, folder, train_size, val_size):
-    """Cellpose 2 returns the sum of the losses for each batch."""
+    """Cellpose 2 returns the sum of the losses for each batch.
+
+    Returns:
+        None; wraps the model training and validation steps.
+    """
     folder.mkdir(parents=True, exist_ok=True)
     rows = []
 
     def track(step, size, validation):
+        """Wrap a training or validation step to record losses.
+
+        Returns:
+            The wrapped step function.
+        """
         count, total = 0, 0.0
 
         def measured(images, labels):
+            """Run a step and record its accumulated loss.
+
+            Returns:
+                The loss returned by the original step.
+            """
             nonlocal count, total
             loss = step(images, labels)
             count += len(images)
@@ -85,8 +106,10 @@ def record_losses(model, folder, train_size, val_size):
                     rows.append([len(rows) + 1, total / count, ""])
                 with (folder / "history.csv").open("w") as out:
                     print("epoch,loss,val_loss", file=out)
+
                     for row in rows:
                         print(*row, sep=",", file=out)
+
                 count, total = 0, 0.0
             return loss
 
@@ -97,6 +120,11 @@ def record_losses(model, folder, train_size, val_size):
 
 
 def main():
+    """Train and validate a Cellpose 2 model.
+
+    Returns:
+        None.
+    """
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", required=True)
     ap.add_argument("--augmented", action="store_true")
@@ -123,7 +151,9 @@ def main():
             val_crops = val_crops + load_generated(data_dir() / "augmented" / "val", crops)
     # grey uint8 images and uint16 masks: the colour images of ~800 crops would not fit in 7 GB
     X_trn, Y_trn, X_val, Y_val = [], [], [], []
+
     for crop_list, X, Y in ((train_crops, X_trn, Y_trn), (val_crops, X_val, Y_val)):
+
         for crop in crop_list:
             image, mask = load(crop)
             X.append(to_grey(image).round().astype(np.uint8))
@@ -152,6 +182,7 @@ def main():
     diameter = train_diameter()
     with open(MODELS / args.name / "val_f1_history.csv", "w") as f:
         f.write("epoch,f1\n")
+
         for checkpoint in checkpoints(args.name):
             segment = cellpose_segmenter(cellpose.CellposeModel(gpu=False, pretrained_model=str(checkpoint)), diameter)
             f1 = metric([score_image(mask, segment(image), "", "") for image, mask in val], "f1")

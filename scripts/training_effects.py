@@ -1,8 +1,3 @@
-"""Compare training transformations on untouched test images.
-
-In the stardist environment run python scripts/training_effects.py
-Use --plot to redraw from saved scores. The control repeats each training crop unchanged.
-"""
 import argparse
 import csv
 import json
@@ -25,18 +20,25 @@ LABELS = dict(zip(["control", "chain"] + SINGLE, [
 
 
 def make_copy(kind):
-    """Use training donors only. Keep a crop unchanged if the operation is impossible."""
+    """Use training donors only. Keep a crop unchanged if the operation is impossible.
+
+    Returns:
+        The path to the generated training-copy folder.
+    """
     folder = data_dir() / "training_effects" / kind
     if (folder / "manifest.csv").exists():
         return folder
+
     for sub in ("images", "masks"):
         (folder / sub).mkdir(parents=True, exist_ok=True)
+
     crops = split_crops(list_unique_crops())["train"]
     nuclei = None
     if kind in ("chain", "add_adipocytes"):
         from stardist.models import StarDist2D
         nuclei = StarDist2D.from_pretrained("2D_versatile_he")
     rows = []
+
     for i, crop in enumerate(crops):
         rng = np.random.default_rng([42, i])
         image, mask = load(crop, harmonise=False)
@@ -61,6 +63,7 @@ def make_copy(kind):
         tifffile.imwrite(folder / "masks" / name, out[1].astype(np.uint16), compression="zlib")
         rows.append(dict(generated_image=name, host_name=crop.name, host_folder=crop.folder,
                          operations=ops, donor_name=donor_name))
+
     with (folder / "manifest.csv").open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=rows[0])
         writer.writeheader()
@@ -70,6 +73,11 @@ def make_copy(kind):
 
 def score(name):
     # Only load the original test split, even if robustness copies exist.
+    """Score a trained model on the original test crops.
+
+    Returns:
+        None; saves predictions and scores.
+    """
     crops = split_crops(list_unique_crops())["test"]
     predictions, _ = predict(segmenter(name), crops)
     rows = [score_image(load(c, harmonise=False)[1], pred, c.host, c.family)
@@ -79,8 +87,10 @@ def score(name):
     # Keep the instance masks for cell counts, area distributions and image coverage.
     mask_dir = RESULTS / name
     mask_dir.mkdir(exist_ok=True)
+
     for crop, pred in zip(crops, predictions):
         tifffile.imwrite(mask_dir / crop.name, pred.astype(np.uint16), compression="zlib")
+
     path = RESULTS / f"{name}.json"
     if path.exists():
         assert np.isclose(metric(json.loads(path.read_text()), "f1"), metric(rows, "f1"))
@@ -89,7 +99,11 @@ def score(name):
 
 
 def run(kind):
-    """Train each variant in a separate process so memory is released between runs."""
+    """Train each variant in a separate process so memory is released between runs.
+
+    Returns:
+        None; trains and scores the requested variant if needed.
+    """
     name = f"sd_effect_{kind}"
     if (RESULTS / f"{name}.json").exists():
         return
@@ -101,6 +115,11 @@ def run(kind):
 
 
 def best_epoch(kind):
+    """Find the epoch with the lowest validation loss.
+
+    Returns:
+        The one-based epoch number.
+    """
     path = MODELS / f"sd_effect_{kind}" / "history.csv"
     with path.open() as file:
         losses = [float(row["val_loss"]) for row in csv.DictReader(file)]
@@ -109,7 +128,11 @@ def best_epoch(kind):
 
 
 def score_final_epoch(kind):
-    """Use the saved last weights and tune thresholds on original validation images."""
+    """Use the saved last weights and tune thresholds on original validation images.
+
+    Returns:
+        None; saves or reuses final-epoch scores.
+    """
     import shutil
     source = f"sd_effect_{kind}"
     target = f"sd_effect_60_{kind}"
@@ -126,24 +149,31 @@ def score_final_epoch(kind):
 
 
 def plot_training_effects():
-    """Compare training with and without augmentation at the same epoch."""
+    """Compare training with and without augmentation at the same epoch.
+
+    Returns:
+        None; writes the summary table and plots.
+    """
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     # Keep both checkpoint analyses in the CSV for reproducibility.
     summary = []
+
     for final, rule in [(True, "Epoch 60"), (False, "Lowest validation loss")]:
         prefix = "sd_effect_60_" if final else "sd_effect_"
         control = json.loads((RESULTS / f"{prefix}control.json").read_text())
         reference = [(r["host"], r["n_true"]) for r in control]
         assert len(reference) == 14 and len(set(reference)) == 14
+
         for kind in LABELS:
             rows = json.loads((RESULTS / f"{prefix}{kind}.json").read_text())
             assert [(r["host"], r["n_true"]) for r in rows] == reference
             gain, (lo, hi) = bootstrap(rows, "f1", minus=control)
             summary.append(dict(training=kind, selection=rule, epoch=60 if final else best_epoch(kind),
                                 f1=metric(rows, "f1"), difference_pp=100*gain, low_pp=100*lo, high_pp=100*hi))
+
     with (RESULTS / "stardist_training_effects.csv").open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=summary[0])
         writer.writeheader()
@@ -174,17 +204,21 @@ def plot_training_effects():
     ax.scatter(np.full(len(y), baseline), y, color="white", edgecolors=grey, linewidths=2,
                s=80, zorder=3, label=f"Without augmentation ({baseline:.2f}%)")
     ax.scatter(values, y, color=blue, s=80, zorder=4, label="With the training augmentation shown")
+
     for i, row in enumerate(variants):
         sign = 1 if values[i] >= baseline else -1
         ax.annotate(f"{values[i]:.2f}%", (values[i], i), xytext=(sign*10, 0), textcoords="offset points",
                     ha="left" if sign > 0 else "right", va="center", color=blue, weight="bold")
         ax.text(1.13, i, f"{row['difference_pp']:+.2f}", transform=ax.get_yaxis_transform(),
                 ha="center", va="center", color=ink, weight="bold")
+
     ax.text(1.13, 1.03, "Change (points)", transform=ax.transAxes, ha="center", color=ink, weight="bold")
     ax.legend(loc="lower left", bbox_to_anchor=(-.02, 1), ncol=2, frameon=False, handletextpad=.3)
     ax.set_xlabel("Test F1 (%)", color=ink, labelpad=10)
+
     for ext in ("png", "pdf"):
         fig.savefig(RESULTS / f"stardist_training_effects.{ext}", dpi=180)
+
     plt.close(fig)
 
 
@@ -197,8 +231,10 @@ if __name__ == "__main__":
         score(args.score)
     else:
         if not args.plot:
+
             for kind in LABELS:
                 run(kind)
                 score_final_epoch(kind)
+
             subprocess.run([sys.executable, ROOT / "scripts" / "adipocyte_measurements.py"], check=True)
         plot_training_effects()
