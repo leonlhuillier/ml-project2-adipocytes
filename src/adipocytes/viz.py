@@ -1,10 +1,3 @@
-"""Drawing: one colour per method in every figure, and predictions drawn on the image.
-
-show_outcomes() colours each prediction by its outcome in the matching used for the scores
-(correct = TP, false detection = FP, missed adipocyte = FN), so a picture and its F1 agree.
-The colours were checked for colour-blind readers; FN is also filled, not only coloured.
-"""
-
 import numpy as np
 
 from .evaluate import match, object_ids
@@ -23,7 +16,11 @@ METHODS = {"threshold": ("Threshold + watershed", DARK_GREY, True),
 
 
 def style(ax):
-    """Light axes: no top / right spines, grey ticks, horizontal grid."""
+    """Light axes: no top / right spines, grey ticks, horizontal grid.
+
+    Returns:
+        None; modifies the axes.
+    """
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
@@ -34,7 +31,11 @@ def style(ax):
 
 
 def show_instances(ax, image, labels, alpha=0.55, title=None):
-    """Image with each object filled with a random colour."""
+    """Image with each object filled with a random colour.
+
+    Returns:
+        None; draws on the axes.
+    """
     from matplotlib.colors import ListedColormap
     colours = ListedColormap(np.random.default_rng(3).uniform(0.25, 1.0, size=(2048, 3)))
     ax.imshow(image)
@@ -46,7 +47,11 @@ def show_instances(ax, image, labels, alpha=0.55, title=None):
 
 def outlines(labels, ids=None, window=None):
     """Vector outline (x, y) of each object, sharp at any zoom. ids: only these objects;
-    window = (row0, row1, col0, col1): only objects that touch it."""
+    window = (row0, row1, col0, col1): only objects that touch it.
+
+    Returns:
+        A list of contour coordinate arrays.
+    """
     from skimage.measure import find_contours, regionprops
     out = []
     for r in regionprops(labels):
@@ -59,6 +64,11 @@ def outlines(labels, ids=None, window=None):
 
 
 def _frame(ax, shape, window):
+    """Set the displayed image window and hide axes decoration.
+
+    Returns:
+        None; modifies the axes.
+    """
     r0, r1, c0, c1 = window or (0, shape[0], 0, shape[1])
     ax.set_xlim(c0 - 0.5, c1 - 0.5)
     ax.set_ylim(r1 - 0.5, r0 - 0.5)
@@ -69,7 +79,11 @@ def _frame(ax, shape, window):
 
 
 def show_ground_truth(ax, image, gt, window=None, lw=0.7):
-    """Colour image with the outline of every annotated adipocyte."""
+    """Colour image with the outline of every annotated adipocyte.
+
+    Returns:
+        None; draws on the axes.
+    """
     from matplotlib.collections import LineCollection
     ax.imshow(image, interpolation="lanczos")
     ax.add_collection(LineCollection(outlines(gt, window=window), colors=GT_COLOR, linewidths=lw))
@@ -78,7 +92,11 @@ def show_ground_truth(ax, image, gt, window=None, lw=0.7):
 
 def show_outcomes(ax, image, gt, pred, window=None, lw=0.8):
     """Prediction on the image in grey: correct adipocytes (aqua outline), false detections
-    (red outline), missed adipocytes (amber fill). Returns (TP, FP, FN) on the whole crop."""
+    (red outline), missed adipocytes (amber fill). Returns (TP, FP, FN) on the whole crop.
+
+    Returns:
+        The numbers of true positives, false positives and false negatives.
+    """
     from matplotlib.collections import LineCollection
     from skimage.color import rgb2gray
     pairs = match(gt, pred)
@@ -97,6 +115,11 @@ def show_outcomes(ax, image, gt, pred, window=None, lw=0.8):
 
 
 def outcome_legend(fig, y=0.0, fontsize=8):
+    """Add the segmentation outcome legend to a figure.
+
+    Returns:
+        None; modifies the figure.
+    """
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
     handles = [Line2D([], [], color=GT_COLOR, lw=1.2, label="ground truth"),

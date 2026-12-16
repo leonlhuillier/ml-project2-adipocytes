@@ -1,12 +1,3 @@
-"""Data augmentation: new (image, mask) pairs made from one crop.
-
-Every transformation takes (image, mask, rng) and returns a new (image, mask), or None when it
-is not possible on this crop (no free space, no touching cells). Images are RGB uint8.
-
-Used for training (augment_chain, mild settings) and, with stronger settings never seen in
-training, for the robustness test (see scripts/augment.py).
-"""
-
 import io
 
 import numpy as np
@@ -14,18 +5,26 @@ from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filt
 
 
 def count_adipocytes(mask):
+    """Count the labelled adipocytes in a mask.
+
+    Returns:
+        The number of positive instance labels.
+    """
     return np.unique(mask[mask > 0]).size
 
 
 # --------------------------------------------------------------------------- copy-paste
 def add_adipocyte(image, mask, donor_image, donor_mask, nuclei, rng, size_scale=1.0):
     """Paste one adipocyte of the donor crop (with its membrane) into the host crop.
-
+    
     The donor cell must be roundish, filled and not cut by the border. It is placed where it
     overlaps no annotated cell, close to existing adipocytes (2-20 px) and on tissue rich in
     nuclei (>= 6 nuclei, >= 5% of its area), never on glass or on unannotated fat; among 1200
     random positions the one with most nuclei is kept. Sizes were tuned on ndpi crops and are
     multiplied by size_scale (0.25 for the smaller numbered crops).
+
+    Returns:
+        The modified image and mask, or None if no suitable placement is found.
     """
     if not np.any(nuclei > 0):
         return None
@@ -74,7 +73,11 @@ def add_adipocyte(image, mask, donor_image, donor_mask, nuclei, rng, size_scale=
 
 
 def add_adipocytes(image, mask, donor_image, donor_mask, nuclei, rng, size_scale=1.0, max_added=10):
-    """Paste adipocytes one by one until no place is left or max_added are added."""
+    """Paste adipocytes one by one until no place is left or max_added are added.
+
+    Returns:
+        The modified image and mask, or None if no cell was added.
+    """
     n = 0
     while n < max_added:
         out = add_adipocyte(image, mask, donor_image, donor_mask, nuclei, rng, size_scale)
@@ -88,7 +91,11 @@ def add_adipocytes(image, mask, donor_image, donor_mask, nuclei, rng, size_scale
 # --------------------------------------------------------------------------- membranes
 def erase_membrane(image, mask, rng):
     """Paint the membrane between two touching adipocytes with the colour of their inside.
-    The mask is unchanged: the network must still separate the two cells."""
+    The mask is unchanged: the network must still separate the two cells.
+
+    Returns:
+        The modified image and mask, or None if no suitable membrane is found.
+    """
     labels = np.unique(mask[mask > 0])
     rng.shuffle(labels)
     for a in labels:
@@ -110,7 +117,11 @@ def erase_membrane(image, mask, rng):
 
 
 def erase_membranes(image, mask, rng, n_max=3):
-    """Erase 1 to n_max membranes."""
+    """Erase 1 to n_max membranes.
+
+    Returns:
+        The modified image and mask, or None if no membrane was erased.
+    """
     out = None
     for _ in range(int(rng.integers(1, n_max + 1))):
         step = erase_membrane(image, mask, rng)
@@ -122,7 +133,11 @@ def erase_membranes(image, mask, rng, n_max=3):
 
 # --------------------------------------------------------------------------- image-wide changes
 def rotate_flip(image, mask, rng):
-    """Rotation by a multiple of 90 degrees and random mirror (adipocytes have no orientation)."""
+    """Rotation by a multiple of 90 degrees and random mirror (adipocytes have no orientation).
+
+    Returns:
+        The transformed image and mask.
+    """
     k = int(rng.integers(4))
     image, mask = np.rot90(image, k), np.rot90(mask, k)
     if rng.random() < 0.5:
@@ -132,7 +147,11 @@ def rotate_flip(image, mask, rng):
 
 def color_switch(image, mask, rng, contrast=0.1, gain=0.08, offset=10):
     """Staining change: contrast x U(1 +- contrast), then per channel a gain U(1 +- gain)
-    and an offset U(+- offset) grey levels."""
+    and an offset U(+- offset) grey levels.
+
+    Returns:
+        The colour-adjusted image and unchanged mask.
+    """
     x = image.astype(np.float32)
     mean = x.mean(axis=(0, 1))
     x = (x - mean) * rng.uniform(1 - contrast, 1 + contrast) + mean
@@ -141,7 +160,11 @@ def color_switch(image, mask, rng, contrast=0.1, gain=0.08, offset=10):
 
 
 def blur_crop(image, mask, rng, sigma=(0.5, 1.5)):
-    """Out-of-focus scan: Gaussian blur with a standard deviation drawn in `sigma` (pixels)."""
+    """Out-of-focus scan: Gaussian blur with a standard deviation drawn in `sigma` (pixels).
+
+    Returns:
+        The blurred image and unchanged mask.
+    """
     s = rng.uniform(*sigma)
     x = gaussian_filter(image.astype(np.float32), sigma=(s, s, 0))
     return np.clip(x, 0, 255).round().astype(np.uint8), mask
@@ -149,21 +172,39 @@ def blur_crop(image, mask, rng, sigma=(0.5, 1.5)):
 
 # perturbations of the robustness test, never used for training
 def strong_color(image, mask, rng):
+    """Apply a stronger staining change.
+
+    Returns:
+        The colour-adjusted image and unchanged mask.
+    """
     return color_switch(image, mask, rng, contrast=0.3, gain=0.25, offset=30)
 
 
 def strong_blur(image, mask, rng):
+    """Apply stronger Gaussian blur.
+
+    Returns:
+        The blurred image and unchanged mask.
+    """
     return blur_crop(image, mask, rng, sigma=(2.0, 3.0))
 
 
 def gaussian_noise(image, mask, rng):
-    """Sensor noise: standard deviation of 8 to 15 grey levels per pixel."""
+    """Sensor noise: standard deviation of 8 to 15 grey levels per pixel.
+
+    Returns:
+        The noisy image and unchanged mask.
+    """
     noise = rng.normal(0, rng.uniform(8, 15), size=image.shape)
     return np.clip(image.astype(np.float32) + noise, 0, 255).round().astype(np.uint8), mask
 
 
 def jpeg(image, mask, rng):
-    """Strong JPEG compression (quality 15 to 35): 8x8 block artefacts."""
+    """Strong JPEG compression (quality 15 to 35): 8x8 block artefacts.
+
+    Returns:
+        The compressed image and unchanged mask.
+    """
     from PIL import Image
     buffer = io.BytesIO()
     Image.fromarray(image).save(buffer, format="JPEG", quality=int(rng.integers(15, 36)))
@@ -178,10 +219,13 @@ CHAIN_ORDER = ["add_adipocytes", "erase_membranes", "color_switch", "blur_crop",
 
 def augment_chain(image, mask, rng, donor=None, nuclei=None, size_scale=1.0):
     """Apply 1 to 3 different transformations, drawn at random, to one crop.
-
+    
     donor = (image, mask) of another crop of the same part and image type, nuclei = nuclei
     detected on the host (both needed to add adipocytes). Returns (image, mask, names of the
     applied transformations); if none was possible, the crop is rotated / flipped.
+
+    Returns:
+        The transformed image, mask and list of applied transformations.
     """
     possible = ["color_switch", "blur_crop", "rotate_flip"]
     if count_adipocytes(mask) >= 2:
@@ -212,7 +256,11 @@ def augment_chain(image, mask, rng, donor=None, nuclei=None, size_scale=1.0):
 def detect_nuclei(model, image, family):
     """Nuclei (instance labels) found by the pre-trained StarDist H&E model, used to place pasted
     adipocytes. Nuclei of numbered crops are too small for the model: the image is enlarged x4
-    for the detection and the labels are shrunk back."""
+    for the detection and the labels are shrunk back.
+
+    Returns:
+        An instance-labelled array of detected nuclei.
+    """
     from csbdeep.utils import normalize
     from skimage.transform import rescale, resize
     up = 1.0 if family == "ndpi" else 4.0
