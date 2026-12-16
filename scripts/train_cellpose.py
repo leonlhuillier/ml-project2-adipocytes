@@ -65,12 +65,46 @@ def use_low_memory():
     transforms.random_rotate_and_resize = rotate_and_resize32
 
 
+def record_losses(model, folder, train_size, val_size):
+    """Cellpose 2 returns the sum of the losses for each batch."""
+    folder.mkdir(parents=True, exist_ok=True)
+    rows = []
+
+    def track(step, size, validation):
+        count, total = 0, 0.0
+
+        def measured(images, labels):
+            nonlocal count, total
+            loss = step(images, labels)
+            count += len(images)
+            total += loss
+            if count == size:
+                if validation:
+                    rows[-1][2] = total / count
+                else:
+                    rows.append([len(rows) + 1, total / count, ""])
+                with (folder / "history.csv").open("w") as out:
+                    print("epoch,loss,val_loss", file=out)
+                    for row in rows:
+                        print(*row, sep=",", file=out)
+                count, total = 0, 0.0
+            return loss
+
+        return measured
+
+    model._train_step = track(model._train_step, train_size, False)
+    model._test_eval = track(model._test_eval, val_size, True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", required=True)
     ap.add_argument("--augmented", action="store_true")
     ap.add_argument("--lowmem", action="store_true")
+    ap.add_argument("--epochs", type=int, help="Fix the epoch count and log losses on original validation crops")
     args = ap.parse_args()
+    if args.epochs is not None and args.epochs < 2:
+        ap.error("Use at least two epochs")
 
     import torch
     torch.manual_seed(42)
@@ -85,7 +119,8 @@ def main():
     train_crops, val_crops = parts["train"], parts["val"]
     if args.augmented:
         train_crops = train_crops + load_generated(data_dir() / "augmented" / "train", crops)
-        val_crops = val_crops + load_generated(data_dir() / "augmented" / "val", crops)
+        if args.epochs is None:
+            val_crops = val_crops + load_generated(data_dir() / "augmented" / "val", crops)
     # grey uint8 images and uint16 masks: the colour images of ~800 crops would not fit in 7 GB
     X_trn, Y_trn, X_val, Y_val = [], [], [], []
     for crop_list, X, Y in ((train_crops, X_trn, Y_trn), (val_crops, X_val, Y_val)):
@@ -94,12 +129,15 @@ def main():
             X.append(to_grey(image).round().astype(np.uint8))
             Y.append(mask.astype(np.uint16))
 
-    n_epochs = round(IMAGES_SEEN / len(X_trn))
+    n_epochs = args.epochs or round(IMAGES_SEEN / len(X_trn))
     warmup = max(1, n_epochs // 6)
     learning_rate = np.concatenate([np.linspace(0.1 / warmup, 0.1, warmup), np.full(n_epochs - warmup, 0.1)])
     print(f"{len(X_trn)} training and {len(X_val)} validation images, {n_epochs} epochs")
 
     model = cellpose.CellposeModel(gpu=False, model_type="cyto2")
+    if args.epochs:
+        # Cellpose skips empty training masks but keeps all validation images.
+        record_losses(model, MODELS / args.name, sum(mask.any() for mask in Y_trn), len(Y_val))
     start = time.time()
     model.train(X_trn, Y_trn, test_data=X_val, test_labels=Y_val, channels=[0, 0], save_path=str(MODELS / args.name),
                 save_every=max(2, n_epochs // 6), save_each=True, learning_rate=learning_rate, n_epochs=n_epochs,

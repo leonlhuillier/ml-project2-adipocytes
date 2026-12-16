@@ -1,0 +1,16 @@
+name: cellpose-sam
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - cellpose==4.2.1.1
+      - torch
+      - numpy
+      - scipy
+      - scikit-image
+      - tifffile
+      - imagecodecs
+      - matplotlib
+      - ipykernel

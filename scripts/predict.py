@@ -1,11 +1,14 @@
 """Save the predicted masks of the test crops (and of their perturbed copies) for some methods.
 
     conda activate stardist
-    python scripts/predict.py threshold sd_he_noaug sd_he_aug sd_he_aug_last
+    python scripts/predict.py 2D_versatile_he threshold sd_he_noaug sd_he_aug sd_he_aug_last
     conda activate cellpose2
     python scripts/predict.py cyto2 cp2_noaug cp2_aug
 
-Methods: 'threshold', 'cyto2' (Cellpose 2 without training) or a trained model folder of models/.
+    conda activate cellpose-sam
+    python scripts/predict.py cpsam_v2
+
+Pretrained methods: 2D_versatile_he, cyto2, cpsam_v2. Also accepts threshold and trained folders.
 Each mask is a label image at the crop's original size, written to
 results/predictions/<method>/test/<crop> and, for every perturbation of the robustness test
 (scripts/augment.py --robustness), to results/predictions/<method>/robustness/<variant>/<image>.

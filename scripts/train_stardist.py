@@ -62,7 +62,7 @@ def validation_f1(model, X, Y, path, every=10):
     return ValidationF1()
 
 
-def train(name, augmented):
+def train(name, augmented, train_copy=None):
     from stardist.models import StarDist2D
     from tensorflow.keras.callbacks import CSVLogger
 
@@ -74,6 +74,8 @@ def train(name, augmented):
     if augmented:
         train_crops = train_crops + load_generated(data_dir() / "augmented" / "train", crops)
         val_crops = val_crops + load_generated(data_dir() / "augmented" / "val", crops)
+    if train_copy:
+        train_crops = train_crops + load_generated(train_copy, train_crops)
     X_trn, Y_trn = prepare(train_crops)
     X_val, Y_val = prepare(val_crops)
     print(f"{len(X_trn)} training and {len(X_val)} validation images")
@@ -97,7 +99,9 @@ def train(name, augmented):
     minutes = (time.time() - start) / 60
     del X_trn, Y_trn                     # frees memory (augmented images) before the threshold search
     model.optimize_thresholds(X_val, Y_val)
-    json.dump({"method": "stardist", "augmented": augmented, "epochs": EPOCHS, "train_minutes": round(minutes, 1)},
+    variant = train_copy.name if train_copy else None
+    json.dump({"method": "stardist", "augmented": augmented or variant not in (None, "control"),
+               "training_copy": variant, "epochs": EPOCHS, "train_minutes": round(minutes, 1)},
               open(MODELS / name / "run.json", "w"))
 
 
@@ -114,10 +118,12 @@ def keep_last_epoch(name, run):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--name", required=True)
-    ap.add_argument("--augmented", action="store_true")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--augmented", action="store_true")
+    group.add_argument("--train-copy", type=Path, help="One extra copy per training crop, original validation only")
     ap.add_argument("--last-epoch-of", metavar="RUN")
     args = ap.parse_args()
     if args.last_epoch_of:
         keep_last_epoch(args.name, args.last_epoch_of)
     else:
-        train(args.name, args.augmented)
+        train(args.name, args.augmented, args.train_copy)
