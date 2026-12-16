@@ -25,6 +25,20 @@ def areas(mask):
     return np.unique(mask[mask > 0], return_counts=True)[1]
 
 
+def pixel_size_um(path):
+    """Return pixel width and height in micrometres from ImageJ TIFF metadata."""
+    with tifffile.TiffFile(path) as tif:
+        unit = (tif.imagej_metadata or {}).get("unit", "")
+        if unit not in ("µm", "um", "\\u00B5m"):
+            raise ValueError(f"Missing micrometre calibration in {path}")
+        page = tif.pages[0]
+        sizes = []
+        for tag in ("XResolution", "YResolution"):
+            numerator, denominator = page.tags[tag].value
+            sizes.append(denominator / numerator)
+        return tuple(sizes)
+
+
 def write_table(filename, rows):
     with (OUT / filename).open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=rows[0])
@@ -37,6 +51,7 @@ def measure(crops, runs):
     sizes = {"Ground truth": []}
     counts, coverage, details, summary = {}, {}, [], []
     shapes = []
+    pixel_sizes = [pixel_size_um(c.image_path) for c in crops]
     for crop in crops:
         truth = tifffile.imread(crop.mask_path)
         shapes.append(truth.shape)
@@ -57,7 +72,7 @@ def measure(crops, runs):
             details.append(dict(model=name, image=crop.name, family=crop.family, annotated=len(ref),
                                 predicted=len(pred), matched=hits, missed=len(ref)-hits, extra=len(pred)-hits,
                                 annotated_percent=true_pct, predicted_percent=pred_pct))
-    mean_rows = []
+    mean_rows, diameter_rows = [], []
     for name, values in sizes.items():
         counts[name] = np.array([len(v) for v in values])
         coverage[name] = np.array([100*v.sum()/np.prod(shape) for v, shape in zip(values, shapes)])
@@ -70,6 +85,25 @@ def measure(crops, runs):
                 mean = cells.mean() if cells.size else np.nan
                 mean_rows.append(dict(model=name, source=family, annotated_mean_px2=truth.mean(),
                                       predicted_mean_px2=mean, relative_error_percent=100*abs(mean-truth.mean())/truth.mean()))
+                true_diameter = np.mean(2 * np.sqrt(truth / np.pi))
+                pred_diameter = np.mean(2 * np.sqrt(cells / np.pi)) if cells.size else np.nan
+                diameter_rows.append(dict(model=name, source=family, annotated_mean_px=true_diameter,
+                                          predicted_mean_px=pred_diameter,
+                                          relative_error_percent=100*abs(pred_diameter-true_diameter)/true_diameter))
+                def physical_diameters(cell_values):
+                    return np.concatenate([2 * np.sqrt(v * sx * sy / np.pi)
+                                           for c, v, (sx, sy) in zip(crops, cell_values, pixel_sizes)
+                                           if c.family == family])
+                true_um = physical_diameters(sizes["Ground truth"]).mean()
+                pred_values_um = physical_diameters(values)
+                pred_um = pred_values_um.mean() if pred_values_um.size else np.nan
+                scales = [p for c, p in zip(crops, pixel_sizes) if c.family == family]
+                diameter_rows[-1].update(pixel_width_um_min=min(p[0] for p in scales),
+                                         pixel_width_um_max=max(p[0] for p in scales),
+                                         pixel_height_um_min=min(p[1] for p in scales),
+                                         pixel_height_um_max=max(p[1] for p in scales),
+                                         annotated_mean_um=true_um, predicted_mean_um=pred_um,
+                                         relative_error_um_percent=100*abs(pred_um-true_um)/true_um)
             medians[family + "_median_px2"] = np.median(cells) if cells.size else np.nan
         hits = sum(len(r["matched_ious"]) for r in runs[name][1]) if name in runs else counts[name].sum()
         summary.append(dict(model=name, total=counts[name].sum(), matched=hits,
@@ -81,6 +115,7 @@ def measure(crops, runs):
     write_table("by_image.csv", details)
     write_table("summary.csv", summary)
     write_table("mean_areas.csv", mean_rows)
+    write_table("mean_diameters.csv", diameter_rows)
     return counts, coverage, sizes
 
 
