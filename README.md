@@ -74,7 +74,7 @@ The pipeline keeps the laboratory test folder for testing and splits its train f
 The dataset used in this project is publicly available on
 
 [Hugging Face](https://huggingface.co/datasets/Annabignens/bone-marrow-adipocyte-segmentation).
-Download ⁠ data.zip ⁠ and extract it into the root directory of the project.
+Go to Files and Versions and download ⁠ data.zip ⁠ and extract it into the root directory of the project.
 
 ## Environments and installation
 
