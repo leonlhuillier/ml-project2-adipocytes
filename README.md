@@ -71,6 +71,11 @@ Images and masks are paired by filename. Each mask is a 16-bit label image: `0` 
 
 The pipeline keeps the laboratory test folder for testing and splits its train folder randomly by crop into training and validation sets with seed 42. After excluding two crops with missing annotations, this gives 98 training, 31 validation and 14 test crops. Because the split is by crop, crops from the same slide can appear in different sets. The data include numbered slides and `.ndpi` slides at different scales. Crops from `.ndpi` slides are resized by a factor of 0.25 to make cell sizes more consistent; predicted masks are restored to the original resolution before scoring.
 
+The dataset used in this project is publicly available on
+
+[Hugging Face](https://huggingface.co/datasets/Annabignens/bone-marrow-adipocyte-segmentation).
+Download ⁠ data.zip ⁠ and extract it into the root directory of the project.
+
 ## Environments and installation
 
 Install Conda, then create the environments you need from the main project folder:
