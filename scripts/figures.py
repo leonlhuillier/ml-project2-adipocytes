@@ -70,9 +70,6 @@ def run_info(name):
         A dictionary of run metadata.
     """
     return json.load(open(MODELS / name / "run.json"))
-
-
-# --------------------------------------------------------------------------- figures
 def fig_augmentation():
     """One training crop and some of its augmented versions (240 x 240 window).
 
@@ -238,9 +235,6 @@ def fig_predictions():
     outcome_legend(fig, y=-0.01, fontsize=6)
     fig.subplots_adjust(left=0.025, right=0.995, top=0.86, bottom=0.12, wspace=0.04, hspace=0.32)
     save(fig, "report_qualitative")
-
-
-# --------------------------------------------------------------------------- numbers
 def signed(x):
     """Format a signed value for LaTeX.
 

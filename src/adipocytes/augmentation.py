@@ -1,3 +1,5 @@
+
+
 import io
 
 import numpy as np
@@ -11,9 +13,6 @@ def count_adipocytes(mask):
         The number of positive instance labels.
     """
     return np.unique(mask[mask > 0]).size
-
-
-# --------------------------------------------------------------------------- copy-paste
 def add_adipocyte(image, mask, donor_image, donor_mask, nuclei, rng, size_scale=1.0):
     """Paste one adipocyte of the donor crop (with its membrane) into the host crop.
     
@@ -47,6 +46,8 @@ def add_adipocyte(image, mask, donor_image, donor_mask, nuclei, rng, size_scale=
         cell_mask, cell_image = cell[box], donor_image[box]
         paste = binary_dilation(cell_mask, iterations=2) & ((donor_mask[box] == 0) | cell_mask)  # + membrane
         h, w = cell_mask.shape
+        if h > mask.shape[0] or w > mask.shape[1]:
+            continue
 
         best, best_score = None, -np.inf
         for _ in range(1200):
@@ -65,6 +66,8 @@ def add_adipocyte(image, mask, donor_image, donor_mask, nuclei, rng, size_scale=
         if best is None:
             continue
 
+        if np.issubdtype(mask.dtype, np.integer) and mask.max() >= np.iinfo(mask.dtype).max:
+            return None
         new_image, new_mask = image.copy(), mask.copy()
         new_image[best][paste] = cell_image[paste]
         new_mask[best][cell_mask] = mask.max() + 1
@@ -72,23 +75,22 @@ def add_adipocyte(image, mask, donor_image, donor_mask, nuclei, rng, size_scale=
     return None
 
 
-def add_adipocytes(image, mask, donor_image, donor_mask, nuclei, rng, size_scale=1.0, max_added=10):
-    """Paste adipocytes one by one until no place is left or max_added are added.
+def add_adipocytes(image, mask, donor_image, donor_mask, nuclei, rng, size_scale=1.0, max_added=None):
+    """Paste adipocytes until no valid placement is found or the optional limit is reached.
+
+    A failed random search stops the process; it does not prove that no position exists.
 
     Returns:
         The modified image and mask, or None if no cell was added.
     """
     n = 0
-    while n < max_added:
+    while max_added is None or n < max_added:
         out = add_adipocyte(image, mask, donor_image, donor_mask, nuclei, rng, size_scale)
         if out is None:
             break
         image, mask = out
         n += 1
     return (image, mask) if n else None
-
-
-# --------------------------------------------------------------------------- membranes
 def erase_membrane(image, mask, rng):
     """Paint the membrane between two touching adipocytes with the colour of their inside.
     The mask is unchanged: the network must still separate the two cells.
@@ -129,9 +131,6 @@ def erase_membranes(image, mask, rng, n_max=3):
             break
         image, mask = out = step
     return out
-
-
-# --------------------------------------------------------------------------- image-wide changes
 def rotate_flip(image, mask, rng):
     """Rotation by a multiple of 90 degrees and random mirror (adipocytes have no orientation).
 
@@ -211,9 +210,7 @@ def jpeg(image, mask, rng):
     return np.array(Image.open(buffer)), mask
 
 
-# --------------------------------------------------------------------------- chain
-# Fixed order: pasting needs the original orientation (the nuclei were detected on it), and the
-# colour and blur come after it so that pasted cells get the same colours as their host.
+
 CHAIN_ORDER = ["add_adipocytes", "erase_membranes", "color_switch", "blur_crop", "rotate_flip"]
 
 
